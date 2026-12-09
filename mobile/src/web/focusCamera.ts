@@ -1,3 +1,5 @@
+import { normalizeScannedBarcode } from '../../../shared/prices/barcode.ts';
+
 /**
  * Phone-browser camera setup for barcode scanning.
  *
@@ -103,10 +105,18 @@ export function videoHasDecodableFrame(video: { readyState: number; videoWidth: 
   return video.readyState >= HAVE_CURRENT_DATA && video.videoWidth > 0;
 }
 
-export function firstFoodBarcode(values: string[]): string | null {
+/**
+ * First retail barcode in a frame, as the digits printed under the bars.
+ * A partial read, a failed check digit, or a Code 128 / Code 39 value is skipped.
+ */
+export function firstFoodBarcode(
+  values: readonly (string | { rawValue?: string | null; format?: string | null })[],
+): string | null {
   for (const value of values) {
-    const digits = value.replace(/\D/g, '');
-    if (digits.length >= 8 && digits.length <= 14) return digits;
+    const raw = typeof value === 'string' ? value : (value.rawValue ?? '');
+    const format = typeof value === 'string' ? undefined : value.format;
+    const printed = normalizeScannedBarcode(raw, format);
+    if (printed) return printed;
   }
   return null;
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { normalizeBarcode } from '../../../shared/prices/barcode.ts';
+import { normalizeBarcode, normalizeScannedBarcode } from '../../../shared/prices/barcode.ts';
 import {
   HAVE_CURRENT_DATA,
   applyContinuousFocus,
@@ -153,10 +153,19 @@ describe('frames a phone browser can scan', () => {
     assert.equal(videoHasDecodableFrame({ readyState: HAVE_ENOUGH_DATA, videoWidth: 0 }), false);
   });
 
-  it('keeps the same 8 to 14 digit barcode as manual entry', () => {
+  it('keeps the printed barcode and skips a partial or non-UPC read', () => {
     assert.equal(firstFoodBarcode([' 30176-20422-003 ']), normalizeBarcode('30176-20422-003'));
-    assert.equal(firstFoodBarcode(['https://example.test/not-a-barcode', '01234567']), '01234567');
+    assert.equal(firstFoodBarcode([{ rawValue: '0011110417008', format: 'ean_13' }]), '011110417008');
+    assert.equal(
+      firstFoodBarcode([
+        { rawValue: '011110417008', format: 'code_128' },
+        { rawValue: '0011110609038', format: 'ean_13' },
+      ]),
+      '011110609038',
+    );
+    assert.equal(firstFoodBarcode(['https://example.test/not-a-barcode', '01234567']), null);
     assert.equal(firstFoodBarcode(['1234567']), null);
     assert.equal(firstFoodBarcode(['123456789012345']), null);
+    assert.equal(firstFoodBarcode([{ rawValue: '0012345000065', format: 'upc_e' }]), normalizeScannedBarcode('0012345000065', 'upc_e'));
   });
 });
