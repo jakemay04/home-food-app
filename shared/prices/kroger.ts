@@ -132,6 +132,31 @@ async function accessToken(creds: KrogerCreds, fetchImpl: typeof fetch, now: num
 
 type StoreHit = { locationId: string; label: string };
 
+const GROCERY_DEPARTMENT = /\b(grocery|produce|bakery|deli|meat|seafood|dairy|frozen|pantry|eggs|cheese|natural foods)\b/i;
+const NON_GROCERY_NAME = /\b(fuel|pharmacy|liquor|wine|spirits)\b/i;
+
+function isGroceryLocation(location: {
+  name?: unknown;
+  departments?: unknown;
+}): boolean {
+  const departmentRows = Array.isArray(location.departments) ? location.departments : [];
+  const departments = departmentRows
+    .map((department) => {
+      if (typeof department === 'string') return text(department);
+      if (!department || typeof department !== 'object') return null;
+      const row = department as { name?: unknown; departmentName?: unknown };
+      return text(row.name) ?? text(row.departmentName);
+    })
+    .filter((department): department is string => department !== null);
+
+  if (departments.length > 0) {
+    return departments.some((department) => GROCERY_DEPARTMENT.test(department));
+  }
+
+  const name = text(location.name);
+  return Boolean(name && (/\b(grocery|market)\b/i.test(name) || !NON_GROCERY_NAME.test(name)));
+}
+
 async function nearbyStore(
   creds: KrogerCreds,
   token: string,
@@ -141,7 +166,7 @@ async function nearbyStore(
   const params = new URLSearchParams({
     'filter.zipCode.near': zipCode,
     'filter.radiusInMiles': '25',
-    'filter.limit': '8',
+    'filter.limit': '50',
   });
   const response = await krogerFetch(`${creds.apiBase}/locations?${params.toString()}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` },
@@ -152,21 +177,26 @@ async function nearbyStore(
     ? (body as { data: unknown[] }).data
     : [];
 
+  let nearestOther: StoreHit | null = null;
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const location = row as {
       locationId?: unknown;
       chain?: unknown;
       name?: unknown;
+      departments?: unknown;
       address?: { city?: unknown; state?: unknown };
     };
     const locationId = text(location.locationId);
     if (!locationId) continue;
+    if (!isGroceryLocation(location)) continue;
     const who = text(location.name) ?? text(location.chain) ?? 'Kroger';
     const place = [text(location.address?.city), text(location.address?.state)].filter(Boolean).join(', ');
-    return { locationId, label: place ? `${who} · ${place}` : who };
+    const hit = { locationId, label: place ? `${who} · ${place}` : who };
+    if (/smith/i.test(`${text(location.chain) ?? ''} ${text(location.name) ?? ''}`)) return hit;
+    nearestOther ??= hit;
   }
-  return null;
+  return nearestOther;
 }
 
 function productPage(uri: unknown): string | null {
@@ -358,7 +388,7 @@ export async function fetchKrogerOffer(
     const token = await accessToken(creds, fetchImpl, now);
     const store = await nearbyStore(creds, token, zipCode, fetchImpl);
     if (!store) {
-      return unavailable(`No Kroger store was found within 25 miles of ${zipCode}.`, 'no_store');
+      return unavailable(`No Kroger grocery store was found within 25 miles of ${zipCode}.`, 'no_store');
     }
 
     const ids = krogerProductIds(barcode);
@@ -411,7 +441,7 @@ export async function fetchKrogerOfferByName(
     const token = await accessToken(creds, fetchImpl, now);
     const store = await nearbyStore(creds, token, zipCode, fetchImpl);
     if (!store) {
-      return unavailable(`No Kroger store was found within 25 miles of ${zipCode}.`, 'no_store');
+      return unavailable(`No Kroger grocery store was found within 25 miles of ${zipCode}.`, 'no_store');
     }
     const products = await searchProductsByName(creds, token, tokens.slice(0, 8).join(' '), store.locationId, fetchImpl);
     const match = matchNamedProduct(query, products);
