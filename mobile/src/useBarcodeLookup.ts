@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { normalizeBarcode, normalizeZip } from '../../shared/prices/barcode';
 import { fetchOpenFoodFacts } from '../../shared/prices/openFoodFacts';
 import type { CatalogProduct, RetailerOffer } from '../../shared/prices/types';
-import { fetchPriceLookup, peekPriceLookup, type PriceLookupState } from './priceClient';
+import { fetchNamePriceLookup, fetchPriceLookup, peekPriceLookup, type PriceLookupState } from './priceClient';
 
 type StoredLookup = {
   barcode: string;
@@ -30,7 +30,7 @@ export function useBarcodeLookup(
   }, [onProduct]);
 
   const run = useCallback(
-    async (nextCode: string) => {
+    async (nextCode: string, force = false) => {
       const id = ++request.current;
       setStored((current) =>
         current?.barcode === nextCode && current.state.status === 'ready'
@@ -48,7 +48,7 @@ export function useBarcodeLookup(
           })
           .catch(() => undefined);
       }
-      const next = await fetchPriceLookup(nextCode, normalizedZip);
+      const next = await fetchPriceLookup(nextCode, normalizedZip, force);
       if (id !== request.current) return;
       setStored({
         barcode: nextCode,
@@ -78,7 +78,7 @@ export function useBarcodeLookup(
         return;
       }
       setManualError(null);
-      void run(normalized);
+      void run(normalized, true);
     },
     [run],
   );
@@ -96,4 +96,43 @@ export function useBarcodeLookup(
   const product = !code ? null : matches && stored ? stored.product : peeked?.status === 'ready' ? peeked.result.product : null;
 
   return { state, product, lookupCode };
+}
+
+export function useNamePriceLookup(name: string, zip: string) {
+  const normalizedZip = normalizeZip(zip) ?? '';
+  const [stored, setStored] = useState<PriceLookupState>(
+    name.trim().length >= 3 ? { status: 'loading' } : { status: 'idle' },
+  );
+  const [query, setQuery] = useState(name);
+  const request = useRef(0);
+
+  const run = useCallback(
+    async (nextName: string, force = false) => {
+      const id = ++request.current;
+      setQuery(nextName);
+      setStored({ status: 'loading' });
+      const next = await fetchNamePriceLookup(nextName, normalizedZip, force);
+      if (id !== request.current) return;
+      setStored(next);
+    },
+    [normalizedZip],
+  );
+
+  useEffect(() => {
+    const trimmed = name.trim();
+    if (trimmed.length < 3) return undefined;
+    const timer = setTimeout(() => {
+      void run(trimmed);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [name, run]);
+
+  const lookup = useCallback(() => {
+    const trimmed = name.trim();
+    if (trimmed.length < 3) return;
+    void run(trimmed, true);
+  }, [name, run]);
+
+  const state: PriceLookupState = query.trim().toLowerCase() === name.trim().toLowerCase() ? stored : { status: 'loading' };
+  return { state, lookup };
 }

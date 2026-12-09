@@ -1,8 +1,8 @@
-import { normalizeBarcode, normalizeZip } from './barcode.ts';
-import { fetchKrogerOffer, krogerCreds, krogerPartlyConfigured } from './kroger.ts';
+import { cleanProductName, normalizeBarcode, normalizeZip } from './barcode.ts';
+import { fetchKrogerOffer, fetchKrogerOfferByName, krogerCreds, krogerPartlyConfigured } from './kroger.ts';
 import { fetchOpenFoodFacts } from './openFoodFacts.ts';
 import { SAMPLE_NOTICE, sampleOffer } from './sample.ts';
-import type { LookupResponse, PriceCache, RetailerEnv, RetailerOffer } from './types.ts';
+import type { CatalogProduct, LookupResponse, PriceCache, RetailerEnv, RetailerOffer } from './types.ts';
 import { isLookupResponse } from './validate.ts';
 
 export { isLookupResponse };
@@ -25,20 +25,35 @@ function shouldCache(response: LookupResponse): boolean {
   return !response.retailers.some((offer) => offer.errorKind === 'upstream' || offer.errorKind === 'no_price');
 }
 
-function cacheKey(barcode: string, zipCode: string | null): string {
-  return `${barcode}|${zipCode ?? ''}`;
+function cacheKey(barcode: string | null, name: string | null, zipCode: string | null): string {
+  const place = zipCode ?? '';
+  if (barcode) return `${barcode}|${place}`;
+  return `name:${(name ?? '').toLowerCase()}|${place}`;
 }
 
+const NO_CATALOG: CatalogProduct = {
+  found: false,
+  name: null,
+  brand: null,
+  quantityLabel: null,
+  imageUrl: null,
+  source: 'none',
+  message: null,
+};
+
 export async function lookupBarcode(
-  input: { barcode: string; zipCode?: string | null },
+  input: { barcode?: string | null; name?: string | null; zipCode?: string | null },
   deps: LookupDeps,
 ): Promise<LookupResponse> {
-  const barcode = normalizeBarcode(input.barcode);
-  if (!barcode) throw new LookupError('Enter an 8 to 14 digit barcode.');
+  const rawBarcode = typeof input.barcode === 'string' ? input.barcode.trim() : '';
+  const barcode = rawBarcode ? normalizeBarcode(rawBarcode) : null;
+  if (rawBarcode && !barcode) throw new LookupError('Enter an 8 to 14 digit barcode.');
+  const name = barcode ? null : cleanProductName(input.name);
+  if (!barcode && !name) throw new LookupError('Enter an 8 to 14 digit barcode.');
   const zipCode = normalizeZip(input.zipCode);
   const fetchImpl = deps.fetch ?? fetch;
   const now = deps.now?.() ?? new Date();
-  const key = cacheKey(barcode, zipCode);
+  const key = cacheKey(barcode, name, zipCode);
   const liveConfigured = Boolean(krogerCreds(deps.env));
 
   if (deps.cache && liveConfigured) {
@@ -56,18 +71,20 @@ export async function lookupBarcode(
     }
   }
 
-  const krogerPromise: Promise<RetailerOffer> = krogerPartlyConfigured(deps.env) || krogerCreds(deps.env)
-    ? fetchKrogerOffer(barcode, zipCode, deps.env, fetchImpl, now.getTime())
-    : Promise.resolve(sampleOffer(barcode, zipCode));
+  const krogerPromise: Promise<RetailerOffer> = barcode
+    ? krogerPartlyConfigured(deps.env) || krogerCreds(deps.env)
+      ? fetchKrogerOffer(barcode, zipCode, deps.env, fetchImpl, now.getTime())
+      : Promise.resolve(sampleOffer(barcode, zipCode))
+    : fetchKrogerOfferByName(name ?? '', zipCode, deps.env, fetchImpl, now.getTime());
 
   const [product, kroger] = await Promise.all([
-    fetchOpenFoodFacts(barcode, fetchImpl),
+    barcode ? fetchOpenFoodFacts(barcode, fetchImpl) : Promise.resolve(NO_CATALOG),
     krogerPromise,
   ]);
 
   const retailers = [kroger];
   const response: LookupResponse = {
-    barcode,
+    barcode: barcode ?? '',
     zipCode,
     fetchedAt: now.toISOString(),
     cached: false,

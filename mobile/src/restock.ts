@@ -164,18 +164,6 @@ export function quoteForLine(input: {
   offer: RetailerOffer | null;
   errorMessage?: string | null;
 }): PriceQuote {
-  if (!input.hasBarcode || input.status === 'missing') {
-    return {
-      mode: 'none',
-      pending: false,
-      unitPrice: null,
-      regularPrice: null,
-      dealLabel: null,
-      productUrl: null,
-      storeLabel: null,
-      message: 'No barcode, so Kroger has no price for this item.',
-    };
-  }
   if (input.status === 'loading') {
     return {
       mode: 'unavailable',
@@ -203,7 +191,7 @@ export function quoteForLine(input: {
 
   const offer = input.offer;
   const unit = offer ? currentPrice(offer) : null;
-  if (offer && (offer.mode === 'live' || offer.mode === 'sample') && unit != null) {
+  if (input.status === 'ready' && offer && (offer.mode === 'live' || offer.mode === 'sample') && unit != null) {
     return {
       mode: offer.mode,
       pending: false,
@@ -213,6 +201,21 @@ export function quoteForLine(input: {
       productUrl: offer.mode === 'live' ? krogerProductUrl(offer.productUrl) : null,
       storeLabel: offer.storeLabel,
       message: null,
+    };
+  }
+  if (!input.hasBarcode) {
+    return {
+      mode: 'none',
+      pending: false,
+      unitPrice: null,
+      regularPrice: null,
+      dealLabel: null,
+      productUrl: null,
+      storeLabel: null,
+      message:
+        input.status === 'ready'
+          ? offer?.message ?? 'No single Kroger product matches this name.'
+          : 'No barcode, so Kroger has no price for this item.',
     };
   }
   return {

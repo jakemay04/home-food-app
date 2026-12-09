@@ -11,8 +11,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { cleanProductName } from '../../../shared/prices/barcode';
 import { quantityToInput } from '../pantryItem';
-import { fetchPriceLookup, type PriceLookupState } from '../priceClient';
+import { fetchNamePriceLookup, fetchPriceLookup, type PriceLookupState } from '../priceClient';
 import {
   buildSharePayload,
   currentPageBase,
@@ -549,8 +550,8 @@ function SuggestionSummary({
   onOpen: () => void;
   onReset: () => void;
 }) {
-  const barcodeKey = barcodeKeyFor(lines);
-  const lookups = useQuotes(barcodeKey, zip, 0, priceRefresh);
+  const quoteKey = quoteKeyFor(lines);
+  const lookups = useQuotes(quoteKey, zip, 0, priceRefresh);
   const priced = pricedFrom(lines, lookups.values, lookups.ready);
   const budgetView = describeBudget({
     monthlyBudget: budget,
@@ -773,7 +774,7 @@ function CartEditor({
   const [copied, setCopied] = useState(false);
   const [localError, setLocalError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const lookups = useQuotes(barcodeKeyFor(lines), zip, attempt, priceRefresh);
+  const lookups = useQuotes(quoteKeyFor(lines), zip, attempt, priceRefresh);
   const priced = pricedFrom(lines, lookups.values, lookups.ready);
   const present = new Set(lines.map((line) => line.pantryItemId).filter((id): id is string => Boolean(id)));
   const choices = pantryItems.filter((item) => !present.has(item.id));
@@ -1130,7 +1131,7 @@ function pricedFrom(lines: EditorLine[], lookups: Record<string, PriceLookupStat
   const quotes: PriceQuote[] = [];
   let invalid = false;
   for (const line of lines) {
-    const quote = line.frozenQuote ?? liveQuote(line.barcode, lookups, ready);
+    const quote = line.frozenQuote ?? liveQuote(line, lookups, ready);
     quotes.push(quote);
     const quantity = parseCartQuantity(line.quantityText);
     if (quantity == null) {
@@ -1142,42 +1143,59 @@ function pricedFrom(lines: EditorLine[], lookups: Record<string, PriceLookupStat
   return { rows, quotes, invalid, rollup: rollupCart(rows) };
 }
 
-function liveQuote(barcode: string | null, lookups: Record<string, PriceLookupState>, ready: boolean): PriceQuote {
-  if (!barcode || !/^\d{8,14}$/.test(barcode)) {
-    return quoteForLine({ hasBarcode: false, status: 'missing', offer: null });
-  }
-  const state = lookups[barcode];
-  if (!ready || !state) return quoteForLine({ hasBarcode: true, status: 'loading', offer: null });
+function lineQuoteKey(line: EditorLine): { key: string; hasBarcode: boolean } | null {
+  if (line.frozenQuote) return null;
+  if (line.barcode && /^\d{8,14}$/.test(line.barcode)) return { key: `b:${line.barcode}`, hasBarcode: true };
+  const name = cleanProductName(line.name);
+  if (!name) return null;
+  return { key: `n:${name.toLowerCase()}`, hasBarcode: false };
+}
+
+function liveQuote(line: EditorLine, lookups: Record<string, PriceLookupState>, ready: boolean): PriceQuote {
+  const target = lineQuoteKey(line);
+  if (!target) return quoteForLine({ hasBarcode: false, status: 'missing', offer: null });
+  const state = lookups[target.key];
+  if (!ready || !state) return quoteForLine({ hasBarcode: target.hasBarcode, status: 'loading', offer: null });
   if (state.status === 'error') {
-    return quoteForLine({ hasBarcode: true, status: 'error', offer: null, errorMessage: state.message });
+    return quoteForLine({ hasBarcode: target.hasBarcode, status: 'error', offer: null, errorMessage: state.message });
   }
-  if (state.status !== 'ready') return quoteForLine({ hasBarcode: true, status: 'loading', offer: null });
+  if (state.status !== 'ready') return quoteForLine({ hasBarcode: target.hasBarcode, status: 'loading', offer: null });
   const offer = state.result.retailers.find((row) => row.retailer === 'kroger') ?? null;
-  return quoteForLine({ hasBarcode: true, status: 'ready', offer });
+  return quoteForLine({ hasBarcode: target.hasBarcode, status: 'ready', offer });
 }
 
-function barcodeKeyFor(lines: EditorLine[]): string {
-  return [...new Set(lines.filter((line) => !line.frozenQuote && line.barcode && /^\d{8,14}$/.test(line.barcode)).map((line) => line.barcode as string))]
-    .sort()
-    .join(',');
+function quoteKeyFor(lines: EditorLine[]): string {
+  const keys = new Set<string>();
+  for (const line of lines) {
+    const target = lineQuoteKey(line);
+    if (target) keys.add(target.key);
+  }
+  return [...keys].sort().join('\n');
 }
 
-function useQuotes(barcodeKey: string, zip: string, attempt = 0, refreshKey = 0) {
-  const requestKey = `${attempt}|${refreshKey}|${zip}|${barcodeKey}`;
+function useQuotes(quoteKey: string, zip: string, attempt = 0, refreshKey = 0) {
+  const requestKey = `${attempt}|${refreshKey}|${zip}|${quoteKey}`;
   const [quotes, setQuotes] = useState<{ key: string; values: Record<string, PriceLookupState> }>({ key: '', values: {} });
   useEffect(() => {
-    if (!barcodeKey) return undefined;
+    if (!quoteKey) return undefined;
     let cancelled = false;
-    const codes = barcodeKey.split(',');
-    void Promise.all(codes.map(async (code) => [code, await fetchPriceLookup(code, zip)] as const)).then((rows) => {
+    const specs = quoteKey.split('\n').filter(Boolean);
+    void Promise.all(
+      specs.map(async (key) => {
+        const state = key.startsWith('b:')
+          ? await fetchPriceLookup(key.slice(2), zip)
+          : await fetchNamePriceLookup(key.slice(2), zip);
+        return [key, state] as const;
+      }),
+    ).then((rows) => {
       if (cancelled) return;
       setQuotes({ key: requestKey, values: Object.fromEntries(rows) });
     });
     return () => {
       cancelled = true;
     };
-  }, [barcodeKey, requestKey, zip]);
-  const ready = barcodeKey === '' || quotes.key === requestKey;
+  }, [quoteKey, requestKey, zip]);
+  const ready = quoteKey === '' || quotes.key === requestKey;
   return { values: ready ? quotes.values : {}, ready };
 }
 

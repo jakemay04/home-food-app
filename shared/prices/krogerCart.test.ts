@@ -150,8 +150,22 @@ describe('Kroger cart quantities and redirects', () => {
     assert.equal(krogerPackageQuantity(0), null);
     assert.equal(krogerPackageQuantity(100), null);
     assert.equal(krogerUpc('1111041700'), '0001111041700');
+    assert.equal(krogerUpc('011110417008'), '0001111041700');
+    assert.equal(krogerUpc('0001111041700'), '0001111041700');
     assert.equal(krogerUpc(''), null);
     assert.equal(krogerUpc('abc'), null);
+
+    const scanned = groupForKroger([
+      { name: 'Milk scan', barcode: '011110417008', quantity: 1 },
+      { name: 'Milk id', barcode: '0001111041700', quantity: 1 },
+    ]);
+    assert.equal(scanned.groups.length, 1);
+    assert.equal(scanned.groups[0]?.upc, '0001111041700');
+    assert.equal(scanned.groups[0]?.quantity, 2);
+
+    const ean = groupForKroger([{ name: 'Milk', barcode: '0011110417008', quantity: 1 }]);
+    assert.equal(ean.groups[0]?.upc, '0011110417008');
+    assert.deepEqual(ean.groups[0]?.alternates, ['0001111041700']);
 
     const prepared = groupForKroger([
       { name: 'Milk', barcode: '1111041700', quantity: 1.5 },
@@ -385,5 +399,25 @@ describe('Kroger sign-in and cart handler', () => {
       items: [{ name: 'Milk', barcode: '0001111041700', quantity: 1 }],
     }, { store, now: () => now });
     assert.equal(blocked.status, 409);
+  });
+
+  it('retries a scanned EAN-13 with the check digit removed when Kroger rejects the first id', async () => {
+    const store = memoryKrogerStore();
+    const kroger = tokenFetch({
+      cartStatus: (upc) => (upc === '0001111041700' ? 204 : 400),
+    });
+    await connect(store, kroger.fetch);
+    const sent = await post({
+      action: 'add',
+      items: [{ name: 'Milk', barcode: '0011110417008', quantity: 1 }],
+    }, { store, fetch: kroger.fetch });
+    assert.equal(sent.status, 200);
+    const added = sent.json.added as { name: string; upc: string }[];
+    assert.equal(added.length, 1);
+    assert.equal(added[0]?.upc, '0001111041700');
+    const cartCalls = kroger.calls.filter((call) => call.url.endsWith('/cart/add'));
+    assert.equal(cartCalls.length, 2);
+    const second = JSON.parse(cartCalls[1]?.body ?? '{}') as { items: { upc: string }[] };
+    assert.equal(second.items[0]?.upc, '0001111041700');
   });
 });

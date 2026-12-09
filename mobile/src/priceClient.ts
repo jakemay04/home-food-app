@@ -1,10 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { normalizeBarcode, normalizeZip } from '../../shared/prices/barcode';
+import { cleanProductName, normalizeBarcode, normalizeZip } from '../../shared/prices/barcode';
 import type { LookupResponse } from '../../shared/prices/types';
 import { isLookupResponse } from '../../shared/prices/validate';
 import { supabase } from './lib/supabase';
 
-const STORAGE_KEY = 'smart-pantry-price-cache-v1';
+const STORAGE_KEY = 'smart-pantry-price-cache-v2';
 const MEMORY_LIMIT = 40;
 
 export type PriceLookupState =
@@ -25,9 +25,16 @@ function cacheKey(barcode: string, zip: string): string {
 }
 
 function ttlFor(result: LookupResponse): number {
+  if (result.retailers.some((offer) => offer.errorKind === 'not_listed' || offer.errorKind === 'no_price')) {
+    return 2 * 60 * 1000;
+  }
   if (result.retailers.some((offer) => offer.mode === 'sample')) return 30 * 60 * 1000;
   if (result.retailers.some((offer) => offer.mode === 'live')) return 6 * 60 * 60 * 1000;
   return 2 * 60 * 1000;
+}
+
+function persistable(result: LookupResponse): boolean {
+  return !result.retailers.some((offer) => offer.errorKind === 'not_listed' || offer.errorKind === 'no_price');
 }
 
 function remember(key: string, state: PriceLookupState): void {
@@ -75,7 +82,7 @@ async function hydrate(): Promise<void> {
 async function persist(): Promise<void> {
   const stored: Record<string, { at: number; result: LookupResponse }> = {};
   for (const [key, entry] of memory) {
-    if (entry.state.status !== 'ready') continue;
+    if (entry.state.status !== 'ready' || !persistable(entry.state.result)) continue;
     stored[key] = { at: entry.at, result: entry.state.result };
   }
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(stored)).catch(() => undefined);
@@ -90,9 +97,8 @@ function friendlyError(error: unknown): string {
   return message;
 }
 
-async function requestLookup(barcode: string, zip: string): Promise<unknown> {
+async function requestLookup(body: { barcode?: string; name?: string; zipCode?: string }): Promise<unknown> {
   const direct = process.env.EXPO_PUBLIC_PRICE_LOOKUP_URL?.trim();
-  const body = { barcode, zipCode: zip || undefined };
   if (direct) {
     const response = await fetch(direct, {
       method: 'POST',
@@ -115,13 +121,19 @@ async function requestLookup(barcode: string, zip: string): Promise<unknown> {
   return data;
 }
 
-async function load(barcode: string, zip: string, key: string): Promise<PriceLookupState> {
+async function load(
+  body: { barcode?: string; name?: string; zipCode?: string },
+  key: string,
+  force: boolean,
+): Promise<PriceLookupState> {
   await hydrate();
-  const cached = fresh(key);
-  if (cached) return cached;
+  if (!force) {
+    const cached = fresh(key);
+    if (cached) return cached;
+  }
 
   try {
-    const payload = await requestLookup(barcode, zip);
+    const payload = await requestLookup(body);
     if (!isLookupResponse(payload)) {
       return { status: 'error', message: 'The price service returned an unexpected response.' };
     }
@@ -134,16 +146,33 @@ async function load(barcode: string, zip: string, key: string): Promise<PriceLoo
   }
 }
 
-export function fetchPriceLookup(barcode: string, zip: string): Promise<PriceLookupState> {
+function startLookup(
+  key: string,
+  body: { barcode?: string; name?: string; zipCode?: string },
+  force: boolean,
+): Promise<PriceLookupState> {
+  if (!force) {
+    const cached = fresh(key);
+    if (cached) return Promise.resolve(cached);
+  }
+  const pending = inflight.get(key);
+  if (pending) return pending;
+  const promise = load(body, key, force).finally(() => inflight.delete(key));
+  inflight.set(key, promise);
+  return promise;
+}
+
+export function fetchPriceLookup(barcode: string, zip: string, force = false): Promise<PriceLookupState> {
   const code = normalizeBarcode(barcode);
   if (!code) return Promise.resolve({ status: 'error', message: 'Enter an 8 to 14 digit barcode.' });
   const normalizedZip = normalizeZip(zip) ?? '';
-  const key = cacheKey(code, normalizedZip);
-  const cached = fresh(key);
-  if (cached) return Promise.resolve(cached);
-  const pending = inflight.get(key);
-  if (pending) return pending;
-  const promise = load(code, normalizedZip, key).finally(() => inflight.delete(key));
-  inflight.set(key, promise);
-  return promise;
+  return startLookup(cacheKey(code, normalizedZip), { barcode: code, zipCode: normalizedZip || undefined }, force);
+}
+
+export function fetchNamePriceLookup(name: string, zip: string, force = false): Promise<PriceLookupState> {
+  const query = cleanProductName(name);
+  if (!query) return Promise.resolve({ status: 'error', message: 'Enter a product name.' });
+  const normalizedZip = normalizeZip(zip) ?? '';
+  const key = cacheKey(`name:${query.toLowerCase()}`, normalizedZip);
+  return startLookup(key, { name: query, zipCode: normalizedZip || undefined }, force);
 }

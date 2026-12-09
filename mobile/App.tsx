@@ -929,7 +929,12 @@ function PantryCard({
       </View>
       <View style={styles.itemFoot}>
         <View style={styles.itemStock}>
-          {item.barcode ? <ItemPrices barcode={item.barcode} key={`${item.barcode}-${priceRefresh}`} zip={zip} /> : null}
+          <ItemPrices
+            barcode={item.barcode}
+            key={`${item.barcode ?? item.name}-${priceRefresh}`}
+            name={item.name}
+            zip={zip}
+          />
           <Text style={styles.qtyLeft}>{amount} left</Text>
         </View>
         <View accessibilityLabel={`Quantity for ${item.name}`} style={styles.stepper}>
