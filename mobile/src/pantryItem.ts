@@ -8,6 +8,8 @@ export type PantryItemWrite = {
   location: string | null;
   barcode: string | null;
   expires_on: string | null;
+  /** Null uses the app default of 1. Zero is allowed and means only an empty shelf is low. */
+  low_stock_at: number | null;
 };
 
 export type PantryItemFormInput = {
@@ -17,6 +19,8 @@ export type PantryItemFormInput = {
   location: string;
   expiresOn: string;
   barcode: string;
+  /** Blank stores null, which the app treats as 1. */
+  lowStockAt?: string;
 };
 
 /** Places already used for pantry storage. The column comment names these three. */
@@ -53,17 +57,19 @@ export function isIsoDate(value: string): boolean {
 
 /**
  * Shared checks for adding and editing a pantry item.
- * Quantity must be a number greater than zero. A blank expiration date is
- * allowed; any other value must be a real YYYY-MM-DD date.
+ * Quantity must be zero or more, so an item can be marked out of stock.
+ * A blank expiration date is allowed; any other value must be a real YYYY-MM-DD date.
+ * A blank low-stock number stores null and the app uses 1.
  */
 export function parsePantryItemInput(
   input: PantryItemFormInput,
 ): { ok: true; value: PantryItemWrite } | { ok: false; message: string } {
-  const amount = Number(input.quantity);
+  const quantityText = input.quantity.trim();
+  const amount = Number(quantityText);
   const problems: string[] = [];
 
-  if (!input.name.trim() || !Number.isFinite(amount) || amount <= 0) {
-    problems.push('Enter a name and a quantity greater than zero.');
+  if (!input.name.trim() || !quantityText || !Number.isFinite(amount) || amount < 0) {
+    problems.push('Enter a name and a quantity of zero or more.');
   }
 
   const expiresOn = input.expiresOn.trim();
@@ -76,6 +82,17 @@ export function parsePantryItemInput(
   const barcode = input.barcode.trim();
   if (barcode && !/^\d{8,14}$/.test(barcode)) {
     problems.push('Enter a barcode of 8 to 14 digits, or leave it blank.');
+  }
+
+  const lowText = (input.lowStockAt ?? '').trim();
+  let lowStockAt: number | null = null;
+  if (lowText) {
+    const lowStock = Number(lowText);
+    if (!Number.isFinite(lowStock) || lowStock < 0) {
+      problems.push('Enter a low-stock number of zero or more, or leave it blank to use 1.');
+    } else {
+      lowStockAt = lowStock;
+    }
   }
 
   if (problems.length > 0) {
@@ -91,6 +108,7 @@ export function parsePantryItemInput(
       location: location || null,
       barcode: barcode || null,
       expires_on: expiresOn || null,
+      low_stock_at: lowStockAt,
     },
   };
 }

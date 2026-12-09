@@ -20,18 +20,26 @@ import type { Session } from '@supabase/supabase-js';
 import type { CatalogProduct, RetailerOffer } from '../shared/prices/types';
 import { BarcodeEntry } from './src/components/BarcodeEntry';
 import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
+import { KitchenTabs } from './src/components/KitchenTabs';
 import { PantryItemFields } from './src/components/PantryItemFields';
 import { ItemPrices, PriceCompare, ProductMatch } from './src/components/PriceCompare';
+import { RestockCarts, RestockPreview } from './src/components/RestockCarts';
+import { SharedRestockList } from './src/components/SharedRestockList';
 import { supabase } from './src/lib/supabase';
 import { parsePantryItemInput, quantityToInput, storageLocationLabel, suggestPantryFields } from './src/pantryItem';
+import { lowStockThreshold, shareTokenFromHash, stockLevel } from './src/restock';
 import { useBarcodeLookup } from './src/useBarcodeLookup';
 import type { PantryItem } from './src/types';
+
+const previewEnabled = process.env.EXPO_PUBLIC_RESTOCK_PREVIEW === '1';
 
 const ZIP_KEY = 'smart-pantry-zip';
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const hash = useLocationHash();
+  const shareToken = shareTokenFromHash(hash);
 
   useEffect(() => {
     // Restore the saved session when the app opens and watch for sign-in changes.
@@ -46,6 +54,29 @@ export default function App() {
 
     return () => data.subscription.unsubscribe();
   }, []);
+
+  if (shareToken) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar style="dark" />
+        <SharedRestockList
+          onClose={() => {
+            if (typeof window !== 'undefined') window.location.hash = previewEnabled ? '#preview-restock' : '';
+          }}
+          token={shareToken}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  if (previewEnabled && hash === '#preview-restock') {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar style="dark" />
+        <RestockPreview />
+      </SafeAreaView>
+    );
+  }
 
   if (loading) {
     return <ActivityIndicator style={styles.centered} color="#2f6b4f" />;
@@ -149,12 +180,13 @@ function EditItemModal({
   const [location, setLocation] = useState(item.location ?? '');
   const [expiresOn, setExpiresOn] = useState(item.expires_on ?? '');
   const [barcode, setBarcode] = useState(item.barcode ?? '');
+  const [lowStockAt, setLowStockAt] = useState(quantityToInput(item.low_stock_at ?? 1));
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
   const { state, product, lookupCode } = useBarcodeLookup(barcode, zip);
 
   async function save() {
-    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn, barcode });
+    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn, barcode, lowStockAt });
     if (!parsed.ok) {
       setFormError(parsed.message);
       Alert.alert('Check the item', parsed.message);
@@ -222,17 +254,19 @@ function EditItemModal({
               onExpiresOnChange={setExpiresOn}
               onLocationChange={setLocation}
               onNameChange={setName}
-              onQuantityChange={setQuantity}
-              onUnitChange={setUnit}
-              quantity={quantity}
-              unit={unit}
-            />
-            {formError ? (
-              <Text accessibilityRole="alert" style={styles.formError}>
-                {formError}
-              </Text>
-            ) : null}
-            <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save changes'} onPress={save} />
+                onLowStockAtChange={setLowStockAt}
+                onQuantityChange={setQuantity}
+                onUnitChange={setUnit}
+                quantity={quantity}
+                lowStockAt={lowStockAt}
+                unit={unit}
+              />
+              {formError ? (
+                <Text accessibilityRole="alert" style={styles.formError}>
+                  {formError}
+                </Text>
+              ) : null}
+              <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save changes'} onPress={save} />
             <Pressable
               accessibilityRole="button"
               disabled={busy}
@@ -257,6 +291,8 @@ function PantryScreen({ email }: { email: string }) {
   const [location, setLocation] = useState('');
   const [expiresOn, setExpiresOn] = useState('');
   const [barcode, setBarcode] = useState('');
+  const [lowStockAt, setLowStockAt] = useState('1');
+  const [tab, setTab] = useState<'pantry' | 'carts'>('pantry');
   const [zip, setZip] = useState('');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
@@ -342,10 +378,11 @@ function PantryScreen({ email }: { email: string }) {
     setLocation('');
     setExpiresOn('');
     setBarcode('');
+    setLowStockAt('1');
   }
 
   async function addItem() {
-    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn, barcode });
+    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn, barcode, lowStockAt });
     if (!parsed.ok) {
       setFormError(parsed.message);
       Alert.alert('Check the item', parsed.message);
@@ -402,7 +439,17 @@ function PantryScreen({ email }: { email: string }) {
         value={zip}
       />
       <Text style={styles.zipHint}>Kroger uses a nearby store in this ZIP. Saved on this phone.</Text>
-
+      <KitchenTabs
+        onChange={(next) => {
+          setTab(next);
+          if (next === 'carts') void loadItems();
+        }}
+        restockCount={items.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length}
+        tab={tab}
+      />
+      {tab === 'carts' ? <RestockCarts pantryItems={items} zip={zip} /> : null}
+      {tab === 'pantry' ? (
+      <>
       <FlatList
         contentContainerStyle={styles.listContent}
         data={items}
@@ -441,8 +488,10 @@ function PantryScreen({ email }: { email: string }) {
                   nameDirty.current = true;
                   setName(value);
                 }}
+                onLowStockAtChange={setLowStockAt}
                 onQuantityChange={setQuantity}
                 onUnitChange={setUnit}
+                lowStockAt={lowStockAt}
                 quantity={quantity}
                 unit={unit}
               />
@@ -465,10 +514,20 @@ function PantryScreen({ email }: { email: string }) {
                 onPress={() => setEditingItem(item)}
                 style={styles.itemBody}
               >
-                <Text style={styles.itemName}>{item.name}</Text>
+                <View style={styles.nameRow}>
+                  <Text style={styles.itemName}>{item.name}</Text>
+                  {stockLevel(item.quantity, item.low_stock_at) === 'out' ? <Text style={styles.outBadge}>Out</Text> : null}
+                  {stockLevel(item.quantity, item.low_stock_at) === 'low' ? <Text style={styles.lowBadge}>Low</Text> : null}
+                </View>
                 <Text style={styles.itemAmount}>
                   {item.unit ? `${item.quantity} ${item.unit}` : item.quantity}
                 </Text>
+                {stockLevel(item.quantity, item.low_stock_at) !== 'ok' ? (
+                  <Text style={styles.itemAmount}>
+                    {stockLevel(item.quantity, item.low_stock_at) === 'out' ? 'Out of stock' : 'Running low'} · restock at{' '}
+                    {quantityToInput(lowStockThreshold(item.low_stock_at))} or below
+                  </Text>
+                ) : null}
                 {item.location ? (
                   <Text style={styles.itemAmount}>Stored in {storageLocationLabel(item.location)}</Text>
                 ) : null}
@@ -517,8 +576,23 @@ function PantryScreen({ email }: { email: string }) {
           onScanned={(code) => scanApply.current(code)}
         />
       ) : null}
+      </>
+      ) : null}
     </KeyboardAvoidingView>
   );
+}
+
+function useLocationHash(): string {
+  const [hash, setHash] = useState(() =>
+    Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.hash : '',
+  );
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
+    const sync = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
+  return hash;
 }
 
 function PrimaryButton({
@@ -618,7 +692,28 @@ const styles = StyleSheet.create({
   itemTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   itemBody: { flex: 1, marginRight: 12 },
   itemActions: { alignItems: 'center', flexDirection: 'row', flexShrink: 0, gap: 14 },
-  itemName: { color: '#183b2c', fontSize: 16, fontWeight: '600' },
+  nameRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  itemName: { color: '#183b2c', flexShrink: 1, fontSize: 16, fontWeight: '600' },
+  outBadge: {
+    backgroundColor: '#f8e4e1',
+    borderRadius: 999,
+    color: '#a3483d',
+    fontSize: 12,
+    fontWeight: '700',
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  lowBadge: {
+    backgroundColor: '#fff4e5',
+    borderRadius: 999,
+    color: '#7a4e12',
+    fontSize: 12,
+    fontWeight: '700',
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
   itemAmount: { color: '#68746c', fontSize: 14, marginTop: 4 },
   formError: { color: '#a3483d', fontSize: 14, lineHeight: 20, marginBottom: 12 },
   editLabel: { color: '#2f6b4f', fontSize: 14, fontWeight: '600' },

@@ -17,22 +17,26 @@ export function PantryItemFields({
   unit,
   location,
   expiresOn,
+  lowStockAt,
   onNameChange,
   onQuantityChange,
   onUnitChange,
   onLocationChange,
   onExpiresOnChange,
+  onLowStockAtChange,
 }: {
   name: string;
   quantity: string;
   unit: string;
   location: string;
   expiresOn: string;
+  lowStockAt: string;
   onNameChange: (value: string) => void;
   onQuantityChange: (value: string) => void;
   onUnitChange: (value: string) => void;
   onLocationChange: (value: string) => void;
   onExpiresOnChange: (value: string) => void;
+  onLowStockAtChange: (value: string) => void;
 }) {
   const selectedLocation = normalizeStorageLocation(location);
   const knownLocation = STORAGE_LOCATIONS.some((item) => item.value === selectedLocation);
@@ -80,6 +84,18 @@ export function PantryItemFields({
           value={unit}
         />
       </View>
+
+      <Text style={styles.fieldLabel}>Low stock at</Text>
+      <Text style={styles.fieldHint}>Restock when the quantity is this number or lower. Out of stock is 0. Blank uses 1.</Text>
+      <TextInput
+        accessibilityLabel="Low stock at"
+        keyboardType="decimal-pad"
+        onChangeText={onLowStockAtChange}
+        placeholder="1"
+        placeholderTextColor="#7d857e"
+        style={styles.input}
+        value={lowStockAt}
+      />
 
       <Text style={styles.fieldLabel}>Storage (optional)</Text>
       <ChoiceButtons
