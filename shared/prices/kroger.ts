@@ -1,11 +1,13 @@
-import { gtin13, sameBarcode } from './barcode.ts';
+import { cleanProductName, krogerProductIds, sameBarcode } from './barcode.ts';
 import type { RetailerEnv, RetailerOffer } from './types.ts';
 
 /**
  * Kroger Public API.
  * Auth: POST {base}/connect/oauth2/token with client credentials.
  * Locations: GET {base}/locations?filter.zipCode.near=
- * Products: GET {base}/products?filter.term=&filter.locationId=
+ * Priced product: GET {base}/products/{productId}?filter.locationId=
+ * filter.term searches descriptions, not barcodes. filter.productId ignores
+ * filter.locationId, so that call returns no store price.
  * A location id is required for regular and promo prices. promo 0 means no sale.
  * https://developer.kroger.com/documentation/api-products/public/products/overview
  */
@@ -30,6 +32,7 @@ type KrogerProduct = {
   brand?: unknown;
   description?: unknown;
   productPageURI?: unknown;
+  aliasProductIds?: unknown;
   items?: KrogerItem[];
   nationalPrice?: KrogerPrice;
 };
@@ -174,18 +177,21 @@ function productPage(uri: unknown): string | null {
   return null;
 }
 
-function matchesBarcode(product: KrogerProduct, barcode: string): boolean {
-  if (typeof product.upc === 'string' && sameBarcode(product.upc, barcode)) return true;
-  if (typeof product.productId === 'string' && sameBarcode(product.productId, barcode)) return true;
+function matchesProductId(product: KrogerProduct, productId: string): boolean {
+  if (typeof product.productId === 'string' && sameBarcode(product.productId, productId)) return true;
+  if (typeof product.upc === 'string' && sameBarcode(product.upc, productId)) return true;
+  if (Array.isArray(product.aliasProductIds)) {
+    if (product.aliasProductIds.some((alias) => typeof alias === 'string' && sameBarcode(alias, productId))) return true;
+  }
   return (product.items ?? []).some(
-    (item) => typeof item.itemId === 'string' && sameBarcode(item.itemId, barcode),
+    (item) => typeof item.itemId === 'string' && sameBarcode(item.itemId, productId),
   );
 }
 
-function priceOf(product: KrogerProduct, barcode: string): { regular: number | null; promo: number | null; size: string | null } {
+function priceOf(product: KrogerProduct, productId: string): { regular: number | null; promo: number | null; size: string | null } {
   const items = product.items ?? [];
   const item =
-    items.find((entry) => typeof entry.itemId === 'string' && sameBarcode(entry.itemId, barcode)) ?? items[0];
+    items.find((entry) => typeof entry.itemId === 'string' && sameBarcode(entry.itemId, productId)) ?? items[0];
   const price = item?.price ?? product.nationalPrice;
   return {
     regular: money(price?.regular),
@@ -194,8 +200,8 @@ function priceOf(product: KrogerProduct, barcode: string): { regular: number | n
   };
 }
 
-function toOffer(product: KrogerProduct, barcode: string, store: StoreHit | null): RetailerOffer {
-  const priced = priceOf(product, barcode);
+function toOffer(product: KrogerProduct, productId: string, store: StoreHit | null): RetailerOffer {
+  const priced = priceOf(product, productId);
   const promo = priced.promo != null && priced.regular != null && priced.promo < priced.regular ? priced.promo : null;
   const base: RetailerOffer = {
     retailer: 'kroger',
@@ -227,25 +233,106 @@ function toOffer(product: KrogerProduct, barcode: string, store: StoreHit | null
   return base;
 }
 
-async function searchProducts(
+function readProducts(body: unknown): KrogerProduct[] {
+  if (!body || typeof body !== 'object') return [];
+  const data = (body as { data?: unknown }).data;
+  if (Array.isArray(data)) {
+    return data.filter((row): row is KrogerProduct => Boolean(row) && typeof row === 'object');
+  }
+  if (data && typeof data === 'object') return [data as KrogerProduct];
+  return [];
+}
+
+async function fetchProductById(
+  creds: KrogerCreds,
+  token: string,
+  productId: string,
+  locationId: string,
+  fetchImpl: typeof fetch,
+): Promise<KrogerProduct | null> {
+  const params = new URLSearchParams({ 'filter.locationId': locationId });
+  const response = await krogerFetch(`${creds.apiBase}/products/${productId}?${params.toString()}`, {
+    headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+  }, fetchImpl);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Kroger product request failed (${response.status}).`);
+  const products = readProducts(await readJson(response));
+  return products.find((product) => matchesProductId(product, productId)) ?? null;
+}
+
+const NAME_SEARCH_LIMIT = 8;
+const NAME_STOP = new Set(['a', 'an', 'the', 'of', 'and', 'or', 'with', 'for', 'in', 'on', 'to', 'from']);
+const NAME_CONTAINER = new Set([
+  'canned', 'can', 'cans', 'bag', 'bags', 'box', 'boxes', 'jar', 'jars', 'bottle', 'bottles',
+  'loaf', 'tub', 'tubs', 'pkg', 'package', 'packages', 'pack', 'packs',
+]);
+const NAME_SIZE = new Set([
+  'oz', 'ounce', 'ounces', 'lb', 'lbs', 'pound', 'pounds', 'gal', 'gallon', 'gallons',
+  'ml', 'l', 'liter', 'litre', 'ct', 'count', 'pk', 'dozen', 'qt', 'quart', 'pt', 'pint', 'pints',
+  'kg', 'g', 'gram', 'grams', 'fl', 'fz',
+]);
+
+export function nameTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length > 0 && !NAME_STOP.has(word) && (word.length > 1 || /\d/.test(word)));
+}
+
+function queryTokens(value: string): string[] {
+  const tokens = nameTokens(value);
+  const withoutContainer = tokens.filter((word) => !NAME_CONTAINER.has(word));
+  return withoutContainer.length >= 2 ? withoutContainer : tokens;
+}
+
+/**
+ * One Kroger product, or null when the name is too broad or fits more than one item.
+ * Extra description words other than a size reject a near miss such as sharp cheddar
+ * for a search of shredded cheddar.
+ */
+export function matchNamedProduct(query: string, products: readonly KrogerProduct[]): KrogerProduct | null {
+  const wanted = queryTokens(query);
+  if (wanted.length < 2) return null;
+  const wantedSet = new Set(wanted);
+  const matches: KrogerProduct[] = [];
+  for (const product of products) {
+    const brand = nameTokens(typeof product.brand === 'string' ? product.brand : '');
+    const description = nameTokens(typeof product.description === 'string' ? product.description : '');
+    const hay = new Set([...brand, ...description]);
+    if (!wanted.every((word) => hay.has(word))) continue;
+    const extras = description.filter((word) => !wantedSet.has(word) && !NAME_SIZE.has(word));
+    if (extras.length > 0) continue;
+    matches.push(product);
+  }
+  const ids = new Set(
+    matches
+      .map((product) => (typeof product.productId === 'string' ? product.productId : ''))
+      .filter((id) => id.length > 0),
+  );
+  if (ids.size !== 1) return null;
+  return matches[0] ?? null;
+}
+
+async function searchProductsByName(
   creds: KrogerCreds,
   token: string,
   term: string,
-  locationId: string | null,
+  locationId: string,
   fetchImpl: typeof fetch,
 ): Promise<KrogerProduct[]> {
-  const params = new URLSearchParams({ 'filter.term': term, 'filter.limit': '8' });
-  if (locationId) params.set('filter.locationId', locationId);
+  const params = new URLSearchParams({
+    'filter.term': term,
+    'filter.locationId': locationId,
+    'filter.limit': String(NAME_SEARCH_LIMIT),
+  });
   const response = await krogerFetch(`${creds.apiBase}/products?${params.toString()}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` },
   }, fetchImpl);
   if (response.status === 404) return [];
   if (!response.ok) throw new Error(`Kroger product request failed (${response.status}).`);
-  const body = await readJson(response);
-  const rows = body && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data)
-    ? (body as { data: unknown[] }).data
-    : [];
-  return rows.filter((row): row is KrogerProduct => Boolean(row) && typeof row === 'object');
+  return readProducts(await readJson(response));
 }
 
 export async function fetchKrogerOffer(
@@ -274,17 +361,64 @@ export async function fetchKrogerOffer(
       return unavailable(`No Kroger store was found within 25 miles of ${zipCode}.`, 'no_store');
     }
 
-    const terms = [barcode, gtin13(barcode)].filter((term, index, all) => all.indexOf(term) === index);
+    const ids = krogerProductIds(barcode);
     let match: KrogerProduct | null = null;
-    for (const term of terms) {
-      const products = await searchProducts(creds, token, term, store.locationId, fetchImpl);
-      match = products.find((product) => matchesBarcode(product, barcode)) ?? null;
+    for (const productId of ids) {
+      match = await fetchProductById(creds, token, productId, store.locationId, fetchImpl);
       if (match) break;
     }
     if (!match) {
       return unavailable(`Kroger has no listing for this barcode at ${store.label}.`, 'not_listed', store.label);
     }
-    return toOffer(match, barcode, store);
+    return toOffer(match, text(match.productId) ?? ids[0] ?? barcode, store);
+  } catch (error) {
+    const message = error instanceof Error && error.name === 'AbortError'
+      ? 'Kroger took too long to answer.'
+      : error instanceof Error
+        ? error.message
+        : 'Kroger could not be reached.';
+    return unavailable(message, 'upstream');
+  }
+}
+
+const NO_NAME_MATCH = 'No single Kroger product matches this name.';
+
+export async function fetchKrogerOfferByName(
+  name: string,
+  zipCode: string | null,
+  env: RetailerEnv,
+  fetchImpl: typeof fetch,
+  now: number,
+): Promise<RetailerOffer> {
+  if (krogerPartlyConfigured(env)) {
+    return unavailable(
+      'Kroger is only partly configured. Set both KROGER_CLIENT_ID and KROGER_CLIENT_SECRET.',
+      'not_configured',
+    );
+  }
+  const creds = krogerCreds(env);
+  if (!creds) {
+    return unavailable('No barcode, so Kroger has no price for this item.', 'not_configured');
+  }
+  const query = cleanProductName(name);
+  const tokens = query ? queryTokens(query) : [];
+  if (!query || tokens.length < 2) return unavailable(NO_NAME_MATCH, 'not_listed');
+  if (!zipCode) {
+    return unavailable('Enter a ZIP code to see a Kroger price for a nearby store.', 'needs_zip');
+  }
+
+  try {
+    const token = await accessToken(creds, fetchImpl, now);
+    const store = await nearbyStore(creds, token, zipCode, fetchImpl);
+    if (!store) {
+      return unavailable(`No Kroger store was found within 25 miles of ${zipCode}.`, 'no_store');
+    }
+    const products = await searchProductsByName(creds, token, tokens.slice(0, 8).join(' '), store.locationId, fetchImpl);
+    const match = matchNamedProduct(query, products);
+    if (!match) {
+      return unavailable(`No single Kroger product matches this name at ${store.label}.`, 'not_listed', store.label);
+    }
+    return toOffer(match, text(match.productId) ?? tokens.join(' '), store);
   } catch (error) {
     const message = error instanceof Error && error.name === 'AbortError'
       ? 'Kroger took too long to answer.'

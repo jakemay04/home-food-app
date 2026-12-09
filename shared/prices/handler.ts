@@ -64,13 +64,16 @@ export async function handleLookupRequest(
     return json(400, { error: 'Send a JSON body with a barcode.' });
   }
 
-  const record = body && typeof body === 'object' ? (body as { barcode?: unknown; zipCode?: unknown }) : {};
+  const record = body && typeof body === 'object'
+    ? (body as { barcode?: unknown; name?: unknown; zipCode?: unknown })
+    : {};
   const barcode = typeof record.barcode === 'string' ? record.barcode : '';
+  const name = typeof record.name === 'string' ? record.name : null;
   const zipCode = typeof record.zipCode === 'string' ? record.zipCode : null;
 
   try {
     const result = await lookupBarcode(
-      { barcode, zipCode },
+      { barcode, name, zipCode },
       { env: retailerEnvFrom(source), fetch: deps.fetch, now: deps.now, cache: deps.cache },
     );
     return json(200, result);

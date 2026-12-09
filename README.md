@@ -14,7 +14,9 @@ The list link is a shareable copy of the cart and stays available when Kroger si
 
 The monthly budget counts carts marked as bought during the calendar month on this phone, using live Kroger prices only. Sample prices and items with no price are not spending. Marking a cart bought does not change pantry quantities.
 
-Kroger calls run in the Supabase Edge Function `lookup-barcode`, so the client id and secret stay on the server. The phone only sends the barcode, an optional ZIP code, and the signed-in user's token.
+Kroger calls run in the Supabase Edge Function `lookup-barcode`, so the client id and secret stay on the server. The phone sends the barcode or, when there is no barcode, the item name, plus an optional ZIP code and the signed-in user's token.
+
+A scanned barcode is not searched as text. Kroger's product id is the GTIN with the check digit removed, padded to 13 digits. Printed UPC-A `011110417008` and EAN-13 `0011110417008` both become `0001111041700`. The lookup calls `GET /products/{id}?filter.locationId=` so the nearby store price is included. `filter.term` only searches descriptions, and `filter.productId` ignores the store filter, so neither of those returns a price for a scan. Saved Kroger product ids, including the demo pantry, are tried as-is. That includes `0001111012883` (frozen broccoli), whose digits happen to pass a barcode check. An item with no barcode is priced only when one Kroger product matches the name. A different variety or a second brand is left unpriced.
 
 Until those secrets are set, the Kroger card is marked **Sample**. The dollar amount is a placeholder, the card says Sample, and a banner says it is not a live Kroger price. A half-configured secret, or a live call that fails, shows **Unavailable** and no price.
 
@@ -47,7 +49,7 @@ supabase functions deploy lookup-barcode
 | `KROGER_CLIENT_SECRET` | Yes | Same app registration. Never put this in `mobile/.env`. |
 | `KROGER_API_BASE` | No | Defaults to `https://api.kroger.com/v1`. Leave this unset for cart sign-in. Certification (`https://api-ce.kroger.com/v1`) has no shopper accounts, so cart sign-in cannot use it. |
 
-Hosted functions already receive `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Do not copy those into the app. `lookup-barcode` checks the caller's Supabase JWT, then calls Kroger with the client-credentials grant and `product.compact`. Prices need the ZIP code at the top of the pantry screen so a nearby store can be chosen. A promo price of zero is not shown as a sale. Results from a successful live lookup are cached for six hours. Redeploy `lookup-barcode` after changing that function.
+Hosted functions already receive `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Do not copy those into the app. `lookup-barcode` checks the caller's Supabase JWT, then calls Kroger with the client-credentials grant and `product.compact`. Prices need the ZIP code at the top of the pantry screen so a nearby store can be chosen. A promo price of zero is not shown as a sale. Results from a successful live lookup are cached for six hours. A miss is not written to `price_cache`. Redeploy `lookup-barcode` after changing that function. Redeploy `kroger-connect` as well when scanned barcodes should be added to a Kroger cart: the Cart API wants the same 13-digit product id, and a scanned code is converted before it is sent.
 
 ### Kroger sign-in and cart
 

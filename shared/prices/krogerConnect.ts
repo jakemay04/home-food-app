@@ -252,21 +252,35 @@ async function addToCart(
       pushGroup(group, skipped, 'Enter a quantity of 99 or less.');
       continue;
     }
-    let result = await putCart(creds.apiBase, token.accessToken, group, fetchImpl);
-    if (result.status === 401 && !refreshed) {
-      token = await current(true);
-      if (!token) {
-        warning = 'The Kroger sign-in expired. Items already listed as added are in the Kroger cart. Sign in again before sending the rest.';
-        pushRemaining(prepared.groups, index, skipped, 'Not sent because the Kroger sign-in expired.');
-        break;
+    const attempts = [group.upc, ...group.alternates];
+    let result = await putCart(creds.apiBase, token.accessToken, { upc: attempts[0] ?? group.upc, quantity: group.quantity }, fetchImpl);
+    let usedUpc = attempts[0] ?? group.upc;
+    for (let attempt = 0; attempt < attempts.length; attempt += 1) {
+      usedUpc = attempts[attempt] ?? group.upc;
+      if (attempt > 0) {
+        result = await putCart(creds.apiBase, token.accessToken, { upc: usedUpc, quantity: group.quantity }, fetchImpl);
       }
-      result = await putCart(creds.apiBase, token.accessToken, group, fetchImpl);
+      if (result.status === 401 && !refreshed) {
+        token = await current(true);
+        if (!token) {
+          warning = 'The Kroger sign-in expired. Items already listed as added are in the Kroger cart. Sign in again before sending the rest.';
+          pushRemaining(prepared.groups, index, skipped, 'Not sent because the Kroger sign-in expired.');
+          result = { status: 401, body: null, unconfirmed: false };
+          break;
+        }
+        result = await putCart(creds.apiBase, token.accessToken, { upc: usedUpc, quantity: group.quantity }, fetchImpl);
+      }
+      const productMiss = result.status === 400 || result.status === 404;
+      if (productMiss && attempt < attempts.length - 1) continue;
+      break;
     }
+    if (!token) break;
     if (result.unconfirmed || result.status >= 500) {
       pushGroup(group, skipped, 'Kroger did not confirm this item. Check the cart on kroger.com before sending it again, or it may be added twice.');
       continue;
     }
     if (result.status >= 200 && result.status < 300) {
+      group.upc = usedUpc;
       for (const line of group.lines) added.push(addedLine(group, line));
       continue;
     }

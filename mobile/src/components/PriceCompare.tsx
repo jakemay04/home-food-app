@@ -11,7 +11,7 @@ import {
 } from '../../../shared/prices/format';
 import type { CatalogProduct, RetailerOffer } from '../../../shared/prices/types';
 import type { PriceLookupState } from '../priceClient';
-import { useBarcodeLookup } from '../useBarcodeLookup';
+import { useBarcodeLookup, useNamePriceLookup } from '../useBarcodeLookup';
 
 export function ProductMatch({ product }: { product: CatalogProduct | null }) {
   if (!product) return null;
@@ -151,7 +151,22 @@ function modeStyle(mode: RetailerOffer['mode']) {
   return styles.unavailableCard;
 }
 
-export function ItemPrices({ barcode, zip }: { barcode: string; zip: string }) {
+export function ItemPrices({
+  barcode,
+  name,
+  zip,
+}: {
+  barcode?: string | null;
+  name?: string | null;
+  zip: string;
+}) {
+  const coded = barcode && /^\d{8,14}$/.test(barcode) ? barcode : '';
+  if (coded) return <BarcodePrices barcode={coded} zip={zip} />;
+  if (name && name.trim().length >= 3) return <NamePrices name={name} zip={zip} />;
+  return null;
+}
+
+function BarcodePrices({ barcode, zip }: { barcode: string; zip: string }) {
   const [open, setOpen] = useState(false);
   const { state, lookupCode } = useBarcodeLookup(barcode, zip, undefined, {
     immediate: true,
@@ -167,6 +182,27 @@ export function ItemPrices({ barcode, zip }: { barcode: string; zip: string }) {
         </Pressable>
       ) : null}
       {open ? <PriceCompare onRetry={() => lookupCode(barcode)} state={state} /> : null}
+    </View>
+  );
+}
+
+function NamePrices({ name, zip }: { name: string; zip: string }) {
+  const [open, setOpen] = useState(false);
+  const { state, lookup } = useNamePriceLookup(name, zip);
+  const offer = state.status === 'ready' ? state.result.retailers[0] : null;
+  const priced = offer?.mode === 'live' || offer?.mode === 'sample';
+  if (state.status === 'idle' || state.status === 'error') return null;
+  if (state.status === 'ready' && !priced) return null;
+
+  return (
+    <View style={styles.itemPrices}>
+      <PriceSummary state={state} />
+      {priced ? (
+        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setOpen((value) => !value)}>
+          <Text style={styles.link}>{open ? 'Hide price details' : 'Price details'}</Text>
+        </Pressable>
+      ) : null}
+      {open ? <PriceCompare onRetry={lookup} state={state} /> : null}
     </View>
   );
 }

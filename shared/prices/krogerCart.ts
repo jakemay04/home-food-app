@@ -1,4 +1,4 @@
-import { gtin13, normalizeBarcode } from './barcode.ts';
+import { krogerProductIds, normalizeBarcode } from './barcode.ts';
 
 /**
  * Kroger's public Cart API adds UPCs to the signed-in shopper's cart.
@@ -36,6 +36,8 @@ export type SkippedLine = {
 
 export type SendGroup = {
   upc: string;
+  /** Tried only after Kroger says the first id is not a product. */
+  alternates: string[];
   quantity: number;
   lines: { name: string; quantity: number; entered: number }[];
 };
@@ -66,13 +68,15 @@ export function krogerPackageQuantity(quantity: number): number | null {
   return Math.max(1, Math.round(quantity));
 }
 
-/** 13-digit GTIN, same padding the price lookup uses. */
+/**
+ * 13-digit id the Cart API accepts. A scanned UPC loses its check digit.
+ * A saved Kroger product id is padded and sent as-is.
+ */
 export function krogerUpc(barcode: string | null | undefined): string | null {
   if (!barcode) return null;
   const normalized = normalizeBarcode(barcode);
   if (!normalized) return null;
-  const upc = gtin13(normalized);
-  return /^\d{13}$/.test(upc) ? upc : null;
+  return krogerProductIds(normalized)[0] ?? null;
 }
 
 export function clipItemName(value: string): string {
@@ -84,7 +88,6 @@ export function clipItemName(value: string): string {
 export function groupForKroger(lines: readonly CartInputLine[]): { groups: SendGroup[]; skipped: SkippedLine[] } {
   const skipped: SkippedLine[] = [];
   const groups: SendGroup[] = [];
-  const indexByUpc = new Map<string, number>();
 
   for (const raw of lines) {
     const name = clipItemName(typeof raw.name === 'string' ? raw.name : '');
@@ -103,18 +106,24 @@ export function groupForKroger(lines: readonly CartInputLine[]): { groups: SendG
       skipped.push({ name, reason: 'No barcode, so Kroger cannot match it.' });
       continue;
     }
-    const upc = krogerUpc(barcode);
+    const ids = krogerProductIds(typeof barcode === 'string' ? barcode : '');
+    const upc = ids[0] ?? null;
     if (!upc) {
       skipped.push({ name, reason: 'This barcode is not a UPC Kroger can take, so it was not sent.' });
       continue;
     }
     const line = { name, quantity: packages, entered };
-    const existing = indexByUpc.get(upc);
-    if (existing == null) {
-      indexByUpc.set(upc, groups.length);
-      groups.push({ upc, quantity: packages, lines: [line] });
+    const existing = groups.findIndex((group) => [group.upc, ...group.alternates].some((id) => ids.includes(id)));
+    if (existing < 0) {
+      groups.push({ upc, alternates: ids.slice(1), quantity: packages, lines: [line] });
     } else {
       const group = groups[existing];
+      if (!group) continue;
+      const current = [group.upc, ...group.alternates];
+      const agreed = current.filter((id) => ids.includes(id));
+      const merged = [...new Set([...agreed, ...current, ...ids])];
+      group.upc = merged[0] ?? upc;
+      group.alternates = merged.slice(1);
       group.quantity += packages;
       group.lines.push(line);
     }

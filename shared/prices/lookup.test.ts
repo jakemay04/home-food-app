@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
+import { gtinCheckDigit, isValidGtin, krogerProductIds } from './barcode.ts';
 import { formatPriceLabel, productTitle } from './format.ts';
 import { handleLookupRequest } from './handler.ts';
-import { clearKrogerTokenCache } from './kroger.ts';
+import { clearKrogerTokenCache, matchNamedProduct } from './kroger.ts';
 import { lookupBarcode, type LookupResponse } from './lookup.ts';
 import { cleanQuantityLabel } from './openFoodFacts.ts';
 import { samplePrices } from './sample.ts';
@@ -329,5 +330,310 @@ describe('barcode prices', () => {
     const body = (await ok.json()) as LookupResponse;
     assertHonest(body);
     assert.equal(body.product.name, 'Nutella');
+  });
+
+  it('builds Kroger product ids for scanned codes and for stored ids', () => {
+    assert.equal(isValidGtin('011110417008'), true);
+    assert.equal(isValidGtin('0011110417008'), true);
+    assert.equal(isValidGtin('3017620422003'), true);
+    assert.equal(isValidGtin('00011110417008'), true);
+    assert.equal(isValidGtin('0001111041700'), false);
+    assert.equal(isValidGtin('0001111012883'), true);
+
+    assert.deepEqual(krogerProductIds('011110417008'), ['0001111041700']);
+    assert.deepEqual(krogerProductIds('011110609038'), ['0001111060903']);
+    assert.deepEqual(krogerProductIds('0011110417008'), ['0011110417008', '0001111041700']);
+    assert.deepEqual(krogerProductIds('0001111041700'), ['0001111041700']);
+    assert.deepEqual(krogerProductIds('1111041700'), ['0001111041700']);
+    assert.deepEqual(krogerProductIds('0001111012883'), ['0001111012883', '0000111101288']);
+    assert.deepEqual(krogerProductIds('3017620422003'), ['3017620422003', '0301762042200']);
+    assert.deepEqual(krogerProductIds('00011110417008'), ['0001111041700']);
+    assert.deepEqual(krogerProductIds('01234565'), ['0001234500006', '0000000123456']);
+
+    const ean8 = `5512345${gtinCheckDigit('5512345')}`;
+    assert.equal(isValidGtin(ean8), true);
+    assert.deepEqual(krogerProductIds(ean8), ['0000005512345']);
+  });
+
+  it('prices a scanned UPC-A from the product id, including a sale', async () => {
+    const calls: string[] = [];
+    const result = await lookupBarcode(
+      { barcode: '011110417008', zipCode: '45202' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        fetch: routes((url) => {
+          calls.push(url);
+          if (url.includes('filter.term') || url.includes('filter.productId')) {
+            throw new Error(`barcode lookup must not search by term or productId: ${url}`);
+          }
+          if (url.includes('openfoodfacts')) return jsonResponse({ status: 0 });
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) {
+            return jsonResponse({
+              data: [{ locationId: '01400390', name: 'Kroger', address: { city: 'Cincinnati', state: 'OH' } }],
+            });
+          }
+          assert.match(url, /\/products\/0001111041700\?/);
+          assert.match(url, /filter\.locationId=01400390/);
+          return jsonResponse({
+            data: {
+              productId: '0001111041700',
+              upc: '0001111041700',
+              brand: 'Kroger',
+              description: 'Kroger 2% Reduced Fat Milk',
+              productPageURI: '/p/kroger-2-reduced-fat-milk/0001111041700',
+              items: [{ itemId: '0001111041700', price: { regular: 3.49, promo: 2.5 }, size: '1 gal' }],
+            },
+          });
+        }),
+      },
+    );
+
+    assertHonest(result);
+    const kroger = result.retailers[0];
+    assert.equal(kroger?.mode, 'live');
+    assert.equal(kroger?.productName, 'Kroger 2% Reduced Fat Milk');
+    assert.equal(kroger?.regularPrice, 3.49);
+    assert.equal(kroger?.salePrice, 2.5);
+    assert.equal(kroger?.dealLabel, 'Sale');
+    assert.equal(formatPriceLabel(kroger as RetailerOffer), '$2.50');
+    assert.equal(kroger?.storeLabel, 'Kroger · Cincinnati, OH');
+    assert.equal(calls.filter((url) => url.includes('/products/')).length, 1);
+  });
+
+  it('prices an EAN-13 scan after the check-digit form is not a product id', async () => {
+    const productUrls: string[] = [];
+    const result = await lookupBarcode(
+      { barcode: '0011110417008', zipCode: '45202' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        fetch: routes((url) => {
+          if (url.includes('openfoodfacts')) return jsonResponse({ status: 0 });
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) return jsonResponse({ data: [{ locationId: '01400390', name: 'Kroger' }] });
+          productUrls.push(url);
+          if (url.includes('/products/0011110417008')) {
+            return jsonResponse({
+              data: {
+                productId: '0009999999999',
+                description: 'Wrong item',
+                items: [{ itemId: '0009999999999', price: { regular: 99, promo: 0 } }],
+              },
+            });
+          }
+          assert.match(url, /\/products\/0001111041700\?/);
+          return jsonResponse({
+            data: {
+              ...milk,
+              productId: '0001111041700',
+              upc: '0001111041700',
+              items: [{ ...milk.items[0], itemId: '0001111041700' }],
+            },
+          });
+        }),
+      },
+    );
+
+    assert.equal(result.retailers[0]?.mode, 'live');
+    assert.equal(result.retailers[0]?.regularPrice, 2.79);
+    assert.equal(result.retailers[0]?.productName, 'Kroger Fat Free Skim Milk');
+    assert.equal(productUrls.length, 2);
+  });
+
+  it('keeps a stored Kroger product id, including one that passes a GTIN check', async () => {
+    const calls: string[] = [];
+    const broccoli = {
+      ...milk,
+      productId: '0001111012883',
+      upc: '0001111012883',
+      description: 'Kroger Frozen Broccoli Florets',
+      items: [{ itemId: '0001111012883', price: { regular: 1.99, promo: 0 }, size: '12 oz' }],
+    };
+    const result = await lookupBarcode(
+      { barcode: '0001111012883', zipCode: '45202' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        fetch: routes((url) => {
+          calls.push(url);
+          if (url.includes('openfoodfacts')) return jsonResponse({ status: 0 });
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) return jsonResponse({ data: [{ locationId: '01400390', name: 'Kroger' }] });
+          assert.match(url, /\/products\/0001111012883\?/);
+          assert.equal(url.includes('0000111101288'), false);
+          return jsonResponse({ data: broccoli });
+        }),
+      },
+    );
+
+    assert.equal(result.retailers[0]?.mode, 'live');
+    assert.equal(result.retailers[0]?.productName, 'Kroger Frozen Broccoli Florets');
+    assert.equal(result.retailers[0]?.regularPrice, 1.99);
+    assert.equal(calls.filter((url) => url.includes('/products/')).length, 1);
+  });
+
+  it('prices a national-brand EAN-13 from the check digit removed', async () => {
+    const nutella = {
+      productId: '0301762042200',
+      upc: '0301762042200',
+      brand: 'Nutella',
+      description: 'Nutella Hazelnut Spread',
+      productPageURI: '/p/nutella-hazelnut-spread/0301762042200',
+      items: [{ itemId: '0301762042200', price: { regular: 5.49, promo: 0 }, size: '13 oz' }],
+    };
+    const result = await lookupBarcode(
+      { barcode: '3017620422003', zipCode: '45202' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        fetch: routes((url) => {
+          if (url.includes('openfoodfacts')) return jsonResponse(offBody());
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) return jsonResponse({ data: [{ locationId: '01400390', name: 'Kroger' }] });
+          if (url.includes('/products/3017620422003')) return jsonResponse({}, 404);
+          assert.match(url, /\/products\/0301762042200\?/);
+          assert.match(url, /filter\.locationId=01400390/);
+          return jsonResponse({ data: nutella });
+        }),
+      },
+    );
+
+    assertHonest(result);
+    const kroger = result.retailers[0];
+    assert.equal(kroger?.mode, 'live');
+    assert.equal(kroger?.brand, 'Nutella');
+    assert.equal(kroger?.productName, 'Nutella Hazelnut Spread');
+    assert.equal(kroger?.regularPrice, 5.49);
+    assert.equal(kroger?.salePrice, null);
+    assert.equal(result.product.name, 'Nutella');
+  });
+
+  it('does not cache a barcode Kroger does not list', async () => {
+    let writes = 0;
+    const cache: PriceCache = {
+      async get() {
+        return null;
+      },
+      async set() {
+        writes += 1;
+      },
+    };
+    const result = await lookupBarcode(
+      { barcode: '011110417008', zipCode: '45202' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        cache,
+        fetch: routes((url) => {
+          if (url.includes('openfoodfacts')) return jsonResponse({ status: 0 });
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) return jsonResponse({ data: [{ locationId: '01400390', name: 'Kroger' }] });
+          return jsonResponse({}, 404);
+        }),
+      },
+    );
+    assert.equal(result.retailers[0]?.errorKind, 'not_listed');
+    assert.equal(result.retailers[0]?.regularPrice, null);
+    assert.equal(writes, 0);
+  });
+
+  it('prices one named product and refuses a different or ambiguous name', async () => {
+    const butter = {
+      productId: '0001111089301',
+      upc: '0001111089301',
+      brand: 'Kroger',
+      description: 'Salted Butter',
+      productPageURI: '/p/kroger-salted-butter/0001111089301',
+      items: [{ itemId: '0001111089301', price: { regular: 4.29, promo: 3.5 }, size: '1 lb' }],
+    };
+    const sharp = {
+      productId: '0001111000001',
+      brand: 'Kroger',
+      description: 'Shredded Sharp Cheddar Cheese',
+      items: [{ itemId: '0001111000001', price: { regular: 2.99, promo: 0 } }],
+    };
+    const chickenA = {
+      productId: '0001111000002',
+      brand: 'Kroger',
+      description: 'Chicken Breasts',
+      items: [{ itemId: '0001111000002', price: { regular: 8, promo: 0 } }],
+    };
+    const chickenB = {
+      productId: '0001111000003',
+      brand: 'Tyson',
+      description: 'Chicken Breasts',
+      items: [{ itemId: '0001111000003', price: { regular: 9, promo: 0 } }],
+    };
+    assert.equal(matchNamedProduct('Kroger Salted Butter', [butter])?.productId, '0001111089301');
+    assert.equal(matchNamedProduct('Shredded cheddar', [sharp]), null);
+    assert.equal(matchNamedProduct('Chicken breasts', [chickenA, chickenB]), null);
+    assert.equal(matchNamedProduct('rice', [butter]), null);
+
+    const calls: string[] = [];
+    const priced = await lookupBarcode(
+      { name: 'Kroger Salted Butter', zipCode: '45202' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        fetch: routes((url) => {
+          calls.push(url);
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) return jsonResponse({ data: [{ locationId: '01400390', name: 'Kroger' }] });
+          assert.match(url, /filter\.term=kroger\+salted\+butter/);
+          assert.match(url, /filter\.locationId=01400390/);
+          assert.equal(url.includes('filter.productId'), false);
+          return jsonResponse({ data: [butter] });
+        }),
+      },
+    );
+    assert.equal(priced.barcode, '');
+    assert.equal(priced.retailers[0]?.mode, 'live');
+    assert.equal(priced.retailers[0]?.regularPrice, 4.29);
+    assert.equal(priced.retailers[0]?.salePrice, 3.5);
+    assert.equal(priced.retailers[0]?.productName, 'Salted Butter');
+    assert.equal(calls.some((url) => url.includes('openfoodfacts')), false);
+
+    let writes = 0;
+    const ambiguous = await lookupBarcode(
+      { name: 'Chicken breasts', zipCode: '45202' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        cache: {
+          async get() {
+            return null;
+          },
+          async set() {
+            writes += 1;
+          },
+        },
+        fetch: routes((url) => {
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) return jsonResponse({ data: [{ locationId: '01400390', name: 'Kroger' }] });
+          return jsonResponse({ data: [chickenA, chickenB] });
+        }),
+      },
+    );
+    assert.equal(ambiguous.retailers[0]?.mode, 'unavailable');
+    assert.equal(ambiguous.retailers[0]?.regularPrice, null);
+    assert.match(ambiguous.retailers[0]?.message ?? '', /no single Kroger product/i);
+    assert.equal(writes, 0);
+
+    const unconfigured = await lookupBarcode(
+      { name: 'Chicken breasts', zipCode: '45202' },
+      {
+        env: {},
+        now: () => NOW,
+        fetch: routes(() => {
+          throw new Error('name lookup without credentials must not call Kroger');
+        }),
+      },
+    );
+    assert.equal(unconfigured.retailers[0]?.mode, 'unavailable');
+    assert.equal(unconfigured.retailers[0]?.regularPrice, null);
+    assert.match(unconfigured.retailers[0]?.message ?? '', /No barcode/);
+    assert.equal(unconfigured.notice, null);
   });
 });

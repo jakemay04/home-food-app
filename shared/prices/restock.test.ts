@@ -133,6 +133,26 @@ describe('cart prices', () => {
     assert.equal(missing.mode, 'none');
     assert.match(missing.message ?? '', /No barcode/);
 
+    const named = quoteForLine({
+      hasBarcode: false,
+      status: 'ready',
+      offer: {
+        ...sampleOffer('0001111089301', '45202'),
+        mode: 'live',
+        message: null,
+        errorKind: null,
+        productName: 'Salted Butter',
+        regularPrice: 4.29,
+        salePrice: null,
+        dealLabel: null,
+        productUrl: 'https://www.kroger.com/p/kroger-salted-butter/0001111089301',
+        storeLabel: 'Kroger',
+      },
+    });
+    assert.equal(named.mode, 'live');
+    assert.equal(named.unitPrice, 4.29);
+    assert.equal(named.productUrl, 'https://www.kroger.com/p/kroger-salted-butter/0001111089301');
+
     const rollup = rollupCart([
       { quantity: 2, quote: sale },
       { quantity: 1, quote: sample },
