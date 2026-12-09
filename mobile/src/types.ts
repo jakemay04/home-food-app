@@ -4,6 +4,7 @@ export type PantryItem = {
   name: string;
   quantity: number;
   unit: string | null;
+  location: string | null;
   expires_on: string | null;
   created_at: string;
 };
