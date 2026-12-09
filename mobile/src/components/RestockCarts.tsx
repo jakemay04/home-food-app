@@ -45,7 +45,9 @@ import {
   type SnapshotLine,
 } from '../restock';
 import type { PantryItem } from '../types';
+import type { KrogerNotice } from '../krogerClient';
 import { KitchenTabs } from './KitchenTabs';
+import { KrogerCartPanel } from './KrogerCartPanel';
 import { rememberShare } from './SharedRestockList';
 import { supabase } from '../lib/supabase';
 
@@ -120,7 +122,7 @@ const PREVIEW_ITEMS: PantryItem[] = [
   fixture('milk', 'Kroger 2% Reduced Fat Milk', 0, 'gal', 'fridge', '0001111041700', 1),
   fixture('peanut', 'Kroger Creamy Peanut Butter', 1, 'jar', 'pantry', '0001111001618', 1),
   fixture('spaghetti', 'Kroger Spaghetti', 0, 'box', 'pantry', '0001111085107', 2),
-  fixture('cheddar', 'Shredded cheddar', 0.5, 'bag', 'fridge', null, 1),
+  fixture('cheddar', 'Shredded cheddar', 0.5, 'bag', 'fridge', '0001111041600', 1),
   fixture('tomatoes', 'Canned diced tomatoes', 0, 'can', 'pantry', null, 2),
   fixture('eggs', 'Kroger Large White Eggs', 2, 'dozen', 'fridge', '0001111060903', 1),
   fixture('rice', 'Long grain rice', 4, 'lb', 'pantry', null, 1),
@@ -149,12 +151,36 @@ function fixture(
   };
 }
 
-export function RestockCarts({ pantryItems, zip }: { pantryItems: PantryItem[]; zip: string }) {
+export function RestockCarts({
+  pantryItems,
+  zip,
+  krogerNotice = null,
+  krogerRefresh = 0,
+}: {
+  pantryItems: PantryItem[];
+  zip: string;
+  krogerNotice?: KrogerNotice;
+  krogerRefresh?: number;
+}) {
   const controller = useSupabaseRestock();
-  return <RestockCartsView controller={controller} pantryItems={pantryItems} zip={zip} />;
+  return (
+    <RestockCartsView
+      controller={controller}
+      krogerNotice={krogerNotice}
+      krogerRefresh={krogerRefresh}
+      pantryItems={pantryItems}
+      zip={zip}
+    />
+  );
 }
 
-export function RestockPreview() {
+export function RestockPreview({
+  krogerNotice = null,
+  krogerRefresh = 0,
+}: {
+  krogerNotice?: KrogerNotice;
+  krogerRefresh?: number;
+} = {}) {
   const [zip, setZip] = useState('45202');
   const [tab, setTab] = useState<'pantry' | 'carts'>('carts');
   const controller = usePreviewRestock();
@@ -183,7 +209,13 @@ export function RestockPreview() {
               style={styles.input}
               value={zip}
             />
-            <RestockCartsView controller={controller} pantryItems={PREVIEW_ITEMS} zip={zip} />
+            <RestockCartsView
+              controller={controller}
+              krogerNotice={krogerNotice}
+              krogerRefresh={krogerRefresh}
+              pantryItems={PREVIEW_ITEMS}
+              zip={zip}
+            />
           </View>
         </>
       )}
@@ -195,10 +227,14 @@ function RestockCartsView({
   controller,
   pantryItems,
   zip,
+  krogerNotice,
+  krogerRefresh,
 }: {
   controller: CartController;
   pantryItems: PantryItem[];
   zip: string;
+  krogerNotice: KrogerNotice;
+  krogerRefresh: number;
 }) {
   const [screen, setScreen] = useState<Screen>({ kind: 'list' });
   const [removed, setRemoved] = useState<string[]>([]);
@@ -307,6 +343,8 @@ function RestockCartsView({
         onShare={controller.createShare}
         pantryItems={pantryItems}
         readOnly={Boolean(cart?.boughtAt)}
+        krogerNotice={krogerNotice}
+        krogerRefresh={krogerRefresh}
         zip={zip}
       />
     );
@@ -314,6 +352,11 @@ function RestockCartsView({
 
   return (
     <ScrollView contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" style={styles.list}>
+      {krogerNotice ? (
+        <Text accessibilityRole="alert" style={krogerNotice.ok ? styles.hint : styles.error}>
+          {krogerNotice.text}
+        </Text>
+      ) : null}
       {controller.error ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {controller.error}
@@ -610,6 +653,8 @@ function CartEditor({
   onClearBought,
   onDelete,
   onShare,
+  krogerNotice,
+  krogerRefresh,
 }: {
   lines: EditorLine[];
   initialName: string;
@@ -637,6 +682,8 @@ function CartEditor({
   onClearBought?: () => Promise<boolean>;
   onDelete?: () => Promise<boolean>;
   onShare: (payload: SharePayload) => Promise<string | null>;
+  krogerNotice: KrogerNotice;
+  krogerRefresh: number;
 }) {
   const [name, setName] = useState(initialName);
   const [confirm, setConfirm] = useState<'buy' | 'delete' | 'undo' | null>(null);
@@ -731,6 +778,16 @@ function CartEditor({
           <Text style={styles.textButtonLabel}>Prices are still loading</Text>
         </Pressable>
       ) : null}
+      <KrogerCartPanel
+        invalid={priced.invalid}
+        items={priced.rows.map((row) => ({
+          name: row.line.name,
+          barcode: row.line.barcode,
+          quantity: row.quantity,
+        }))}
+        notice={krogerNotice}
+        refreshKey={krogerRefresh}
+      />
       {lines.map((line) => {
         const row = priced.rows.find((item) => item.line.key === line.key);
         const quote = row?.quote ?? quoteForLine({ hasBarcode: false, status: 'missing', offer: null });

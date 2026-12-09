@@ -12,10 +12,10 @@ export const BUDGET_RULE =
   "Spending this month is the live Kroger total of carts you mark as bought, using this phone's calendar month. Sample prices and items with no price are left out. Marking a cart bought does not change pantry quantities.";
 
 export const CART_LINK_EXPLANATION =
-  'This link opens a shareable restock list. It does not add these items to a Kroger cart. Kroger can prefill a cart only after that shopper signs in to Kroger and approves cart access (the cart.basic:write scope). The key this app uses for prices cannot do that. Each item links to its Kroger product when a live lookup has one, or to a Kroger search.';
+  'This link opens a shareable restock list. It does not add these items to a Kroger cart. Add them with Send to my Kroger cart after the shopper signs in and approves cart.basic:write. Keep this link when that sign-in is unavailable.';
 
 export const CART_LINK_REQUIREMENTS =
-  'A real prefilled Kroger cart needs the Cart API enabled on the Kroger app, a Kroger sign-in for the shopper, and a request that adds each UPC. After that, Kroger sends the shopper to kroger.com to check out.';
+  'The price key uses client credentials and the product.compact scope. Kroger rejects cart.basic:write for that grant, so it cannot create a customer cart. Items without a barcode stay on this list and are named if you send the cart to Kroger.';
 
 const KROGER_HTTPS = /^https:\/\/www\.kroger\.com\//i;
 
