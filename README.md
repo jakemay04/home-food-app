@@ -4,7 +4,13 @@ An application that helps manage the food in your pantry and uses automation to 
 
 ## Barcode lookup and store prices
 
-From **Add an item**, scan a food barcode or type the digits. The app looks the code up, fills in the product name when Open Food Facts knows it, and shows the Kroger price and any sale. Manual entry still works if you leave the barcode blank. Items saved with a barcode keep a Kroger price line on the pantry list.
+From **Add an item**, scan a food barcode or type the digits. The app looks the code up, fills in the food name when Open Food Facts or a Kroger listing knows it, and fills the package size as the unit when that text is short. Quantity starts at 1, so the item can be saved after changing only the quantity. Storage is a Fridge, Freezer, or Pantry choice. Expiration stays blank until a date is entered or 7, 14, or 30 days from today is chosen. The Kroger price and any sale still show on the form. Manual entry still works if the barcode is left blank. Items saved with a barcode keep a Kroger price line on the pantry list.
+
+**Carts** is the tab next to the pantry. An item is out at quantity 0 and low when the quantity is at or below its low-stock number. A blank low-stock number means 1. The suggested cart starts with those items, and the amount to buy puts the item one above the low-stock line. Save that suggestion, or start another named cart, then add or remove pantry items and change quantities. Kroger prices and deals use the same barcode lookup. Items with no barcode or no Kroger price stay on the cart and are counted as having no price. The cart total skips those items.
+
+The list link is a shareable copy of the cart. It does not add items to a Kroger cart. A prefilled Kroger cart needs the shopper to sign in to Kroger and approve `cart.basic:write`. Each item links to its Kroger product when a live lookup has one, or to a Kroger search.
+
+The monthly budget counts carts marked as bought during the calendar month on this phone, using live Kroger prices only. Sample prices and items with no price are not spending. Marking a cart bought does not change pantry quantities.
 
 Kroger calls run in the Supabase Edge Function `lookup-barcode`, so the client id and secret stay on the server. The phone only sends the barcode, an optional ZIP code, and the signed-in user's token.
 
@@ -12,7 +18,16 @@ Until those secrets are set, the Kroger card is marked **Sample**. The dollar am
 
 ### Apply the database changes
 
-The barcode column and the server price cache are in `supabase/migrations/20261208120000_add_barcode_and_price_cache.sql`. Apply it to the Supabase project (SQL editor or `supabase db push`) along with the earlier pantry migrations. `price_cache` has row level security and no client policies. The function writes it with the service role.
+Apply these in order in the Supabase SQL editor, or with `supabase db push`, if they are not already on the project:
+
+1. `supabase/migrations/20261207000000_create_pantry_items.sql`
+2. `supabase/migrations/20261208000000_add_location_to_pantry_items.sql`
+3. `supabase/migrations/20261208120000_add_barcode_and_price_cache.sql`
+4. `supabase/migrations/20261209000000_restock_carts_and_low_stock.sql`
+
+The barcode column and the server price cache are in the third file. `price_cache` has row level security and no client policies. The function writes it with the service role. The fourth file allows a quantity of 0, adds `low_stock_at`, and creates restock carts, the monthly budget, and shareable list links.
+
+To seed the demo pantry for `pmjdmay@gmail.com`, open `supabase/seed_demo_pantry.sql` in the SQL editor and run it after those migrations. If that auth user does not exist, the script does nothing. Running it again does not duplicate the seeded item names, the $250 budget, or the Weeknight restock cart.
 
 ### Secrets
 
@@ -52,5 +67,5 @@ From the repo root, using that TypeScript install:
 
 ```bash
 mobile/node_modules/.bin/tsc -p supabase/functions/tsconfig.json
-node --experimental-strip-types --test shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts
+node --experimental-strip-types --test shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts shared/prices/restock.test.ts
 ```

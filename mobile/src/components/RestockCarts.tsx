@@ -1,0 +1,1585 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SAMPLE_NOTICE } from '../../../shared/prices/sample';
+import { quantityToInput } from '../pantryItem';
+import { fetchPriceLookup, type PriceLookupState } from '../priceClient';
+import {
+  BUDGET_RULE,
+  CART_LINK_EXPLANATION,
+  CART_LINK_REQUIREMENTS,
+  buildSharePayload,
+  currentPageBase,
+  defaultCartName,
+  describeBudget,
+  extensionLabel,
+  krogerDestination,
+  lowStockThreshold,
+  newShareToken,
+  parseBudgetAmount,
+  parseCartQuantity,
+  priceDetails,
+  quoteForLine,
+  quoteFromSnapshot,
+  restockShareUrl,
+  rollupCart,
+  shareListText,
+  snapshotCart,
+  stepQuantity,
+  stockLevel,
+  suggestedRestockQuantity,
+  totalLabel,
+  unpricedLabel,
+  type PriceQuote,
+  type SharePayload,
+  type SnapshotLine,
+} from '../restock';
+import type { PantryItem } from '../types';
+import { KitchenTabs } from './KitchenTabs';
+import { rememberShare } from './SharedRestockList';
+import { supabase } from '../lib/supabase';
+
+type SavedLine = {
+  id: string;
+  pantryItemId: string | null;
+  name: string;
+  quantity: number;
+  unit: string | null;
+  barcode: string | null;
+  unitPrice: number | null;
+  regularPrice: number | null;
+  priceMode: string | null;
+  dealLabel: string | null;
+  productUrl: string | null;
+};
+
+type SavedCart = {
+  id: string;
+  name: string;
+  boughtAt: string | null;
+  countedTotal: number | null;
+  sampleTotal: number | null;
+  unpricedCount: number | null;
+  createdAt: string;
+  lines: SavedLine[];
+};
+
+type DraftLine = {
+  pantryItemId: string | null;
+  name: string;
+  quantity: number;
+  unit: string | null;
+  barcode: string | null;
+};
+
+type CartController = {
+  carts: SavedCart[];
+  budget: number | null;
+  loading: boolean;
+  busy: boolean;
+  error: string;
+  saveBudget: (amount: number) => Promise<boolean>;
+  createCart: (name: string, lines: DraftLine[]) => Promise<string | null>;
+  renameCart: (id: string, name: string) => Promise<boolean>;
+  setLineQuantity: (cartId: string, lineId: string, quantity: number) => Promise<boolean>;
+  removeLine: (cartId: string, lineId: string) => Promise<boolean>;
+  addLine: (cartId: string, line: DraftLine) => Promise<boolean>;
+  deleteCart: (id: string) => Promise<boolean>;
+  markBought: (
+    id: string,
+    snapshot: { countedTotal: number; sampleTotal: number; unpricedCount: number; lines: SnapshotLine[] },
+  ) => Promise<boolean>;
+  clearBought: (id: string) => Promise<boolean>;
+  createShare: (payload: SharePayload) => Promise<string | null>;
+};
+
+type EditorLine = {
+  key: string;
+  pantryItemId: string | null;
+  name: string;
+  unit: string | null;
+  barcode: string | null;
+  quantityText: string;
+  haveLabel: string | null;
+  frozenQuote: PriceQuote | null;
+};
+
+type Screen = { kind: 'list' } | { kind: 'suggested' } | { kind: 'cart'; id: string };
+
+const PREVIEW_ITEMS: PantryItem[] = [
+  fixture('milk', 'Kroger 2% Reduced Fat Milk', 0, 'gal', 'fridge', '0001111041700', 1),
+  fixture('peanut', 'Kroger Creamy Peanut Butter', 1, 'jar', 'pantry', '0001111001618', 1),
+  fixture('spaghetti', 'Kroger Spaghetti', 0, 'box', 'pantry', '0001111085107', 2),
+  fixture('cheddar', 'Shredded cheddar', 0.5, 'bag', 'fridge', null, 1),
+  fixture('tomatoes', 'Canned diced tomatoes', 0, 'can', 'pantry', null, 2),
+  fixture('eggs', 'Kroger Large White Eggs', 2, 'dozen', 'fridge', '0001111060903', 1),
+  fixture('rice', 'Long grain rice', 4, 'lb', 'pantry', null, 1),
+];
+
+function fixture(
+  id: string,
+  name: string,
+  quantity: number,
+  unit: string,
+  location: string,
+  barcode: string | null,
+  lowStockAt: number,
+): PantryItem {
+  return {
+    id,
+    user_id: 'preview',
+    name,
+    quantity,
+    unit,
+    location,
+    barcode,
+    expires_on: null,
+    low_stock_at: lowStockAt,
+    created_at: '2026-12-01T00:00:00.000Z',
+  };
+}
+
+export function RestockCarts({ pantryItems, zip }: { pantryItems: PantryItem[]; zip: string }) {
+  const controller = useSupabaseRestock();
+  return <RestockCartsView controller={controller} pantryItems={pantryItems} zip={zip} />;
+}
+
+export function RestockPreview() {
+  const [zip, setZip] = useState('45202');
+  const [tab, setTab] = useState<'pantry' | 'carts'>('carts');
+  const controller = usePreviewRestock();
+  const restockCount = PREVIEW_ITEMS.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length;
+  return (
+    <View style={styles.previewPage}>
+      <Text style={styles.eyebrow}>SAMPLE PREVIEW</Text>
+      <Text style={styles.previewTitle}>Smart Pantry</Text>
+      <Text style={styles.banner}>
+        Sample preview, not your pantry. Prices use the same lookup as the app. Without Kroger credentials they are labeled Sample and are not counted as spending.
+      </Text>
+      <KitchenTabs onChange={setTab} restockCount={restockCount} tab={tab} />
+      {tab === 'pantry' ? (
+        <Text style={styles.hint}>Sign in to use your pantry. This preview fills the Carts tab with sample items.</Text>
+      ) : (
+        <>
+          <View style={styles.fill}>
+            <Text style={styles.zipLabel}>Prices near</Text>
+            <TextInput
+              accessibilityLabel="ZIP code for Kroger"
+              keyboardType="number-pad"
+              maxLength={5}
+              onChangeText={(value) => setZip(value.replace(/\D/g, '').slice(0, 5))}
+              placeholder="ZIP code for Kroger"
+              placeholderTextColor="#7d857e"
+              style={styles.input}
+              value={zip}
+            />
+            <RestockCartsView controller={controller} pantryItems={PREVIEW_ITEMS} zip={zip} />
+          </View>
+        </>
+      )}
+    </View>
+  );
+}
+
+function RestockCartsView({
+  controller,
+  pantryItems,
+  zip,
+}: {
+  controller: CartController;
+  pantryItems: PantryItem[];
+  zip: string;
+}) {
+  const [screen, setScreen] = useState<Screen>({ kind: 'list' });
+  const [removed, setRemoved] = useState<string[]>([]);
+  const [added, setAdded] = useState<string[]>([]);
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [budgetDraft, setBudgetDraft] = useState<string | null>(null);
+  const [formError, setFormError] = useState('');
+  const budgetText = budgetDraft ?? (controller.budget == null ? '' : quantityToInput(controller.budget));
+  const visibleScreen =
+    screen.kind === 'cart' && !controller.carts.some((cart) => cart.id === screen.id) ? { kind: 'list' as const } : screen;
+
+  const suggestion = suggestionLines(pantryItems, removed, added, quantities);
+
+  async function saveBudget() {
+    const amount = parseBudgetAmount(budgetText);
+    if (amount == null) {
+      setFormError('Enter a monthly budget of zero or more.');
+      return;
+    }
+    setFormError('');
+    const saved = await controller.saveBudget(amount);
+    if (saved) setBudgetDraft(null);
+  }
+
+  if (controller.loading) {
+    return <ActivityIndicator color="#2f6b4f" style={styles.loader} />;
+  }
+
+  if (visibleScreen.kind !== 'list') {
+    const cart = visibleScreen.kind === 'cart' ? controller.carts.find((item) => item.id === visibleScreen.id) : null;
+    const lines = visibleScreen.kind === 'suggested' ? suggestion : cart ? savedLines(cart, quantities) : [];
+    return (
+      <CartEditor
+        key={visibleScreen.kind === 'cart' ? visibleScreen.id : 'suggested'}
+        boughtAt={cart?.boughtAt ?? null}
+        busy={controller.busy}
+        budget={controller.budget}
+        boughtCarts={controller.carts}
+        canDelete={visibleScreen.kind === 'cart'}
+        canMarkBought={visibleScreen.kind === 'cart'}
+        canSaveNew={visibleScreen.kind === 'suggested'}
+        error={formError || controller.error}
+        initialName={cart?.name ?? defaultCartName()}
+        lines={lines}
+        onAdd={(item) => {
+          if (visibleScreen.kind === 'suggested') {
+            setAdded((current) => (current.includes(item.id) ? current : [...current, item.id]));
+            setRemoved((current) => current.filter((id) => id !== item.id));
+            return;
+          }
+          if (!cart || cart.boughtAt) return;
+          const quantity = suggestedRestockQuantity(item.quantity, item.low_stock_at);
+          void controller.addLine(cart.id, {
+            pantryItemId: item.id,
+            name: item.name,
+            quantity,
+            unit: item.unit,
+            barcode: item.barcode,
+          });
+        }}
+        onBack={() => {
+          setFormError('');
+          setScreen({ kind: 'list' });
+        }}
+        onClearBought={cart ? () => controller.clearBought(cart.id) : undefined}
+        onDelete={cart ? () => controller.deleteCart(cart.id) : undefined}
+        onMarkBought={
+          cart
+            ? (snapshot) => controller.markBought(cart.id, snapshot)
+            : undefined
+        }
+        onQuantity={(key, value) => setQuantities((current) => ({ ...current, [key]: value }))}
+        onQuantityCommit={
+          cart && !cart.boughtAt
+            ? (key, value) => {
+                const quantity = parseCartQuantity(value);
+                if (quantity == null) return;
+                void controller.setLineQuantity(cart.id, key, quantity);
+              }
+            : undefined
+        }
+        onRemove={(key) => {
+          if (visibleScreen.kind === 'suggested') {
+            setRemoved((current) => (current.includes(key) ? current : [...current, key]));
+            setAdded((current) => current.filter((id) => id !== key));
+            return;
+          }
+          if (!cart || cart.boughtAt) return;
+          void controller.removeLine(cart.id, key);
+        }}
+        onRename={cart && !cart.boughtAt ? (name) => controller.renameCart(cart.id, name) : undefined}
+        onSaveNew={async (name) => {
+          const draft = draftLines(lines);
+          if (!draft) {
+            setFormError('Enter a quantity greater than zero for every item.');
+            return;
+          }
+          setFormError('');
+          const id = await controller.createCart(name, draft);
+          if (!id) return;
+          setRemoved([]);
+          setAdded([]);
+          setQuantities({});
+          setScreen({ kind: 'cart', id });
+        }}
+        onShare={controller.createShare}
+        pantryItems={pantryItems}
+        readOnly={Boolean(cart?.boughtAt)}
+        zip={zip}
+      />
+    );
+  }
+
+  return (
+    <ScrollView contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" style={styles.list}>
+      {controller.error ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {controller.error}
+        </Text>
+      ) : null}
+      {formError ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {formError}
+        </Text>
+      ) : null}
+      <BudgetEditor
+        budget={controller.budget}
+        busy={controller.busy}
+        onChange={setBudgetDraft}
+        onSave={() => void saveBudget()}
+        text={budgetText}
+      />
+      <SuggestionSummary
+        budget={controller.budget}
+        carts={controller.carts}
+        lines={suggestion}
+        onOpen={() => setScreen({ kind: 'suggested' })}
+        onReset={() => {
+          setRemoved([]);
+          setAdded([]);
+          setQuantities({});
+        }}
+        zip={zip}
+      />
+      <SavedCartList
+        carts={controller.carts}
+        onCreate={async (name) => {
+          const id = await controller.createCart(name, []);
+          if (id) setScreen({ kind: 'cart', id });
+        }}
+        onOpen={(id) => setScreen({ kind: 'cart', id })}
+      />
+    </ScrollView>
+  );
+}
+
+function suggestionLines(
+  items: PantryItem[],
+  removed: string[],
+  added: string[],
+  quantities: Record<string, string>,
+): EditorLine[] {
+  const removedSet = new Set(removed);
+  const low = items.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok' && !removedSet.has(item.id));
+  const extras = items.filter((item) => added.includes(item.id) && !low.some((row) => row.id === item.id));
+  return [...low, ...extras].map((item) => ({
+    key: item.id,
+    pantryItemId: item.id,
+    name: item.name,
+    unit: item.unit,
+    barcode: item.barcode,
+    quantityText:
+      quantities[item.id] ?? quantityToInput(suggestedRestockQuantity(item.quantity, item.low_stock_at)),
+    haveLabel: haveLabel(item),
+    frozenQuote: null,
+  }));
+}
+
+function savedLines(cart: SavedCart, quantities: Record<string, string>): EditorLine[] {
+  return cart.lines.map((line) => ({
+    key: line.id,
+    pantryItemId: line.pantryItemId,
+    name: line.name,
+    unit: line.unit,
+    barcode: line.barcode,
+    quantityText: quantities[line.id] ?? quantityToInput(line.quantity),
+    haveLabel: null,
+    frozenQuote: cart.boughtAt
+      ? quoteFromSnapshot({
+          unitPrice: line.unitPrice,
+          regularPrice: line.regularPrice,
+          priceMode: line.priceMode,
+          dealLabel: line.dealLabel,
+          productUrl: line.productUrl,
+        })
+      : null,
+  }));
+}
+
+function haveLabel(item: PantryItem): string {
+  const level = stockLevel(item.quantity, item.low_stock_at);
+  const have = quantityToInput(item.quantity);
+  const threshold = quantityToInput(lowStockThreshold(item.low_stock_at));
+  const word = level === 'out' ? 'Out' : 'Low';
+  return `${word} · have ${have} · low at ${threshold}`;
+}
+
+function draftLines(lines: EditorLine[]): DraftLine[] | null {
+  const draft: DraftLine[] = [];
+  for (const line of lines) {
+    const quantity = parseCartQuantity(line.quantityText);
+    if (quantity == null) return null;
+    draft.push({
+      pantryItemId: line.pantryItemId,
+      name: line.name,
+      quantity,
+      unit: line.unit,
+      barcode: line.barcode,
+    });
+  }
+  return draft;
+}
+
+function BudgetEditor({
+  text,
+  budget,
+  busy,
+  onChange,
+  onSave,
+}: {
+  text: string;
+  budget: number | null;
+  busy: boolean;
+  onChange: (value: string) => void;
+  onSave: () => void;
+}) {
+  return (
+    <View style={styles.card} testID="budget-card">
+      <Text style={styles.sectionTitle}>Monthly budget</Text>
+      <Text style={styles.hint}>{BUDGET_RULE}</Text>
+      <TextInput
+        accessibilityLabel="Monthly grocery budget"
+        keyboardType="decimal-pad"
+        onChangeText={onChange}
+        placeholder="Dollars this month"
+        placeholderTextColor="#7d857e"
+        style={styles.input}
+        value={text}
+      />
+      <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save budget'} onPress={onSave} />
+      {budget == null ? <Text style={styles.hint}>No monthly budget yet.</Text> : null}
+    </View>
+  );
+}
+
+function SuggestionSummary({
+  lines,
+  budget,
+  carts,
+  zip,
+  onOpen,
+  onReset,
+}: {
+  lines: EditorLine[];
+  budget: number | null;
+  carts: SavedCart[];
+  zip: string;
+  onOpen: () => void;
+  onReset: () => void;
+}) {
+  const barcodeKey = barcodeKeyFor(lines);
+  const lookups = useQuotes(barcodeKey, zip);
+  const priced = pricedFrom(lines, lookups.values, lookups.ready);
+  const budgetLines = describeBudget({
+    monthlyBudget: budget,
+    bought: carts.map(budgetCart),
+    active: activeFrom(priced.rollup, null),
+  }).lines;
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.sectionTitle}>Suggested restock</Text>
+      <Text style={styles.hint}>
+        An item is low when its quantity is at or below its low-stock number, and out at 0. A blank number means 1.
+        Suggested amounts bring each item one above that line. Save the cart to keep your changes.
+      </Text>
+      {lines.length > 0 ? (
+        <View style={styles.budgetLines} testID="budget-summary">
+          {budgetLines.map((line) => (
+            <Text key={line} style={styles.hint}>
+              {line}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+      {lines.length === 0 ? (
+        <Text style={styles.hint}>Nothing is low or out. Set a low-stock number on the Pantry tab, or set a quantity to 0.</Text>
+      ) : (
+        lines.map((line) => (
+          <View key={line.key} style={styles.compactRow}>
+            <Text style={styles.itemName}>{line.name}</Text>
+            <Text style={styles.muted}>
+              {line.haveLabel} · buy {line.quantityText || '?'}
+              {line.unit ? ` ${line.unit}` : ''}
+            </Text>
+          </View>
+        ))
+      )}
+      {lines.length > 0 ? <PrimaryButton disabled={false} label="Open suggestion" onPress={onOpen} /> : null}
+      {lines.length > 0 ? (
+        <Pressable accessibilityRole="button" onPress={onReset} style={styles.textButton}>
+          <Text style={styles.textButtonLabel}>Reset suggestion</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function SavedCartList({
+  carts,
+  onOpen,
+  onCreate,
+}: {
+  carts: SavedCart[];
+  onOpen: (id: string) => void;
+  onCreate: (name: string) => void;
+}) {
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>Saved carts</Text>
+      {carts.length === 0 ? <Text style={styles.hint}>Save a suggestion or start an empty cart and add pantry items.</Text> : null}
+      {carts.map((cart) => (
+        <Pressable
+          accessibilityRole="button"
+          key={cart.id}
+          onPress={() => onOpen(cart.id)}
+          style={styles.cartRow}
+        >
+          <Text style={styles.itemName}>{cart.name}</Text>
+          <Text style={styles.muted}>{cartSummary(cart)}</Text>
+        </Pressable>
+      ))}
+      <Text style={styles.fieldLabel}>New cart</Text>
+      <TextInput
+        accessibilityLabel="New cart name"
+        onChangeText={setName}
+        placeholder="Cart name"
+        placeholderTextColor="#7d857e"
+        style={styles.input}
+        value={name}
+      />
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      <PrimaryButton
+        disabled={false}
+        label="Create empty cart"
+        onPress={() => {
+          const trimmed = name.trim();
+          if (!trimmed || trimmed.length > 80) {
+            setError('Enter a cart name of 80 characters or less.');
+            return;
+          }
+          setError('');
+          setName('');
+          onCreate(trimmed);
+        }}
+      />
+    </View>
+  );
+}
+
+function cartSummary(cart: SavedCart): string {
+  const count = `${cart.lines.length} item${cart.lines.length === 1 ? '' : 's'}`;
+  if (!cart.boughtAt) return count;
+  const date = new Date(cart.boughtAt).toLocaleDateString();
+  const counted = Number(cart.countedTotal ?? 0);
+  if (counted > 0) return `${count} · Bought ${date} · ${formatCounted(counted)} counted`;
+  if (Number(cart.sampleTotal ?? 0) > 0) return `${count} · Bought ${date} · sample prices not counted`;
+  return `${count} · Bought ${date} · no price counted`;
+}
+
+function formatCounted(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+function CartEditor({
+  lines,
+  initialName,
+  boughtAt,
+  readOnly,
+  canSaveNew,
+  canMarkBought,
+  canDelete,
+  budget,
+  boughtCarts,
+  pantryItems,
+  zip,
+  busy,
+  error,
+  onBack,
+  onQuantity,
+  onQuantityCommit,
+  onRemove,
+  onAdd,
+  onRename,
+  onSaveNew,
+  onMarkBought,
+  onClearBought,
+  onDelete,
+  onShare,
+}: {
+  lines: EditorLine[];
+  initialName: string;
+  boughtAt: string | null;
+  readOnly: boolean;
+  canSaveNew: boolean;
+  canMarkBought: boolean;
+  canDelete: boolean;
+  budget: number | null;
+  boughtCarts: SavedCart[];
+  pantryItems: PantryItem[];
+  zip: string;
+  busy: boolean;
+  error: string;
+  onBack: () => void;
+  onQuantity: (key: string, value: string) => void;
+  onQuantityCommit?: (key: string, value: string) => void;
+  onRemove: (key: string) => void;
+  onAdd: (item: PantryItem) => void;
+  onRename?: (name: string) => Promise<boolean> | void;
+  onSaveNew?: (name: string) => Promise<void>;
+  onMarkBought?: (
+    snapshot: { countedTotal: number; sampleTotal: number; unpricedCount: number; lines: SnapshotLine[] },
+  ) => Promise<boolean>;
+  onClearBought?: () => Promise<boolean>;
+  onDelete?: () => Promise<boolean>;
+  onShare: (payload: SharePayload) => Promise<string | null>;
+}) {
+  const [name, setName] = useState(initialName);
+  const [confirm, setConfirm] = useState<'buy' | 'delete' | 'undo' | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const lookups = useQuotes(barcodeKeyFor(lines), zip, attempt);
+  const priced = pricedFrom(lines, lookups.values, lookups.ready);
+  const present = new Set(lines.map((line) => line.pantryItemId).filter((id): id is string => Boolean(id)));
+  const choices = pantryItems.filter((item) => !present.has(item.id));
+  const budgetView = describeBudget({
+    monthlyBudget: budget,
+    bought: boughtCarts.map(budgetCart),
+    active: activeFrom(priced.rollup, boughtAt),
+  });
+  const sample = priced.quotes.some((quote) => quote.mode === 'sample');
+  const store = priced.quotes.find((quote) => quote.storeLabel)?.storeLabel ?? null;
+
+  async function share() {
+    if (priced.invalid) {
+      setLocalError('Enter a quantity greater than zero for every item.');
+      return;
+    }
+    setLocalError('');
+    const payload = buildSharePayload({
+      title: name.trim() || 'Restock list',
+      lines: priced.rows.map((row) => ({
+        name: row.line.name,
+        quantity: row.quantity,
+        unit: row.line.unit,
+        barcode: row.line.barcode,
+        quote: row.quote,
+      })),
+    });
+    const url = await onShare(payload);
+    if (url) {
+      setShareUrl(url);
+      setCopied(false);
+    }
+  }
+
+  return (
+    <ScrollView contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" style={styles.list}>
+      <Pressable accessibilityRole="button" onPress={onBack} style={styles.back}>
+        <Text style={styles.textButtonLabel}>Back to carts</Text>
+      </Pressable>
+      <TextInput
+        accessibilityLabel="Cart name"
+        editable={!readOnly && !busy}
+        onBlur={() => {
+          if (onRename && name.trim() && name.trim() !== initialName) void onRename(name.trim());
+        }}
+        onChangeText={setName}
+        placeholder="Cart name"
+        placeholderTextColor="#7d857e"
+        style={styles.input}
+        value={name}
+      />
+      {error ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {error}
+        </Text>
+      ) : null}
+      {localError ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {localError}
+        </Text>
+      ) : null}
+      <View style={styles.totalCard} testID="cart-total">
+        <Text style={styles.fieldLabel}>Cart total</Text>
+        <Text style={styles.totalValue}>{totalLabel(priced.rollup)}</Text>
+        {unpricedLabel(priced.rollup.unpricedCount) ? (
+          <Text style={styles.muted}>{unpricedLabel(priced.rollup.unpricedCount)}</Text>
+        ) : null}
+        {store ? <Text style={styles.muted}>{store}</Text> : null}
+        {zip.trim().length < 5 ? (
+          <Text style={styles.hint}>Add a 5-digit ZIP so Kroger can pick a nearby store.</Text>
+        ) : null}
+      </View>
+      {sample ? <Text style={styles.banner}>{SAMPLE_NOTICE}</Text> : null}
+      <View style={styles.budgetLines} testID="budget-tracker">
+        {budgetView.lines.map((line) => (
+          <Text key={line} style={styles.hint}>
+            {line}
+          </Text>
+        ))}
+      </View>
+      {priced.rollup.pendingCount > 0 ? (
+        <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)}>
+          <Text style={styles.textButtonLabel}>Prices are still loading</Text>
+        </Pressable>
+      ) : null}
+      {lines.map((line) => {
+        const row = priced.rows.find((item) => item.line.key === line.key);
+        const quote = row?.quote ?? quoteForLine({ hasBarcode: false, status: 'missing', offer: null });
+        return (
+          <CartLine
+            key={line.key}
+            line={line}
+            onQuantity={onQuantity}
+            onQuantityCommit={onQuantityCommit}
+            onRemove={onRemove}
+            quote={quote}
+            readOnly={readOnly}
+          />
+        );
+      })}
+      {lines.length === 0 ? <Text style={styles.hint}>This cart is empty. Add a pantry item below.</Text> : null}
+      {!readOnly ? (
+        <View style={styles.card}>
+          <Pressable accessibilityRole="button" onPress={() => setAdding((value) => !value)}>
+            <Text style={styles.textButtonLabel}>{adding ? 'Hide pantry items' : 'Add a pantry item'}</Text>
+          </Pressable>
+          {adding
+            ? choices.map((item) => (
+                <Pressable
+                  accessibilityRole="button"
+                  key={item.id}
+                  onPress={() => onAdd(item)}
+                  style={styles.compactRow}
+                >
+                  <Text style={styles.itemName}>{item.name}</Text>
+                  <Text style={styles.muted}>{haveLabel(item)}</Text>
+                </Pressable>
+              ))
+            : null}
+          {adding && choices.length === 0 ? <Text style={styles.hint}>Every pantry item is already in this cart.</Text> : null}
+        </View>
+      ) : null}
+      <View style={styles.card} testID="cart-link">
+        <Text style={styles.sectionTitle}>Shopping list link</Text>
+        <Text style={styles.hint}>{CART_LINK_EXPLANATION}</Text>
+        <Text style={styles.hint}>{CART_LINK_REQUIREMENTS}</Text>
+        <PrimaryButton disabled={busy || lines.length === 0} label={busy ? 'Working…' : 'Create list link'} onPress={() => void share()} />
+        {shareUrl ? (
+          <>
+            <TextInput accessibilityLabel="Restock list link" editable={false} multiline style={styles.linkField} value={shareUrl} />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void copyText(shareUrl).then((ok) => setCopied(ok))}
+              style={styles.textButton}
+            >
+              <Text style={styles.textButtonLabel}>{copied ? 'Copied' : 'Copy link'}</Text>
+            </Pressable>
+          </>
+        ) : null}
+      </View>
+      {canSaveNew && onSaveNew ? (
+        <PrimaryButton disabled={busy || lines.length === 0} label="Save cart" onPress={() => void onSaveNew(name.trim() || defaultCartName())} />
+      ) : null}
+      {canMarkBought && onMarkBought && !readOnly ? (
+        confirm === 'buy' ? (
+          <View style={styles.card}>
+            <Text style={styles.hint}>
+              This saves today’s live Kroger total toward this month’s budget. Sample prices are not counted. Pantry quantities stay the same.
+            </Text>
+            <PrimaryButton
+              disabled={busy || priced.rollup.pendingCount > 0}
+              label="Confirm bought"
+              onPress={() => {
+                const shot = snapshotCart(priced.rows.map((row) => ({ id: row.line.key, quantity: row.quantity, quote: row.quote })));
+                if (!shot.ok) {
+                  setLocalError(shot.message);
+                  return;
+                }
+                void onMarkBought(shot).then((ok) => {
+                  if (ok) setConfirm(null);
+                });
+              }}
+            />
+          </View>
+        ) : (
+          <PrimaryButton disabled={busy || lines.length === 0} label="Mark as bought" onPress={() => setConfirm('buy')} />
+        )
+      ) : null}
+      {readOnly && onClearBought ? (
+        <Pressable accessibilityRole="button" onPress={() => void onClearBought()} style={styles.textButton}>
+          <Text style={styles.textButtonLabel}>Not bought yet</Text>
+        </Pressable>
+      ) : null}
+      {canDelete && onDelete ? (
+        confirm === 'delete' ? (
+          <Pressable accessibilityRole="button" onPress={() => void onDelete()} style={styles.textButton}>
+            <Text style={styles.removeLabel}>Confirm delete</Text>
+          </Pressable>
+        ) : (
+          <Pressable accessibilityRole="button" onPress={() => setConfirm('delete')} style={styles.textButton}>
+            <Text style={styles.removeLabel}>Delete cart</Text>
+          </Pressable>
+        )
+      ) : null}
+    </ScrollView>
+  );
+}
+
+function CartLine({
+  line,
+  quote,
+  readOnly,
+  onQuantity,
+  onQuantityCommit,
+  onRemove,
+}: {
+  line: EditorLine;
+  quote: PriceQuote;
+  readOnly: boolean;
+  onQuantity: (key: string, value: string) => void;
+  onQuantityCommit?: (key: string, value: string) => void;
+  onRemove: (key: string) => void;
+}) {
+  const details = priceDetails(quote);
+  const quantity = parseCartQuantity(line.quantityText);
+  const extension = quantity == null ? null : extensionLabel(quantity, quote);
+  const link = krogerDestination({ productUrl: quote.productUrl, barcode: line.barcode, name: line.name });
+  return (
+    <View style={styles.itemCard}>
+      <Text style={styles.itemName}>{line.name}</Text>
+      {line.haveLabel ? <Text style={styles.muted}>{line.haveLabel}</Text> : null}
+      {quote.pending ? <ActivityIndicator color="#2f6b4f" style={styles.inlineLoader} /> : null}
+      {details.each ? (
+        <Text style={styles.price}>
+          {details.each}
+          {extension && quantity !== 1 ? ` each · ${extension}` : ''}
+        </Text>
+      ) : quote.pending ? null : (
+        <Text style={styles.muted}>{quote.message ?? 'No price'}</Text>
+      )}
+      {details.regular ? <Text style={styles.was}>{details.regular}</Text> : null}
+      {details.deal ? <Text style={styles.deal}>{details.deal}</Text> : null}
+      {details.savings ? <Text style={styles.savings}>{details.savings}</Text> : null}
+      {readOnly ? (
+        <Text style={styles.muted}>
+          Quantity {line.quantityText}
+          {line.unit ? ` ${line.unit}` : ''}
+        </Text>
+      ) : (
+        <View style={styles.stepRow}>
+          <Pressable
+            accessibilityLabel={`Decrease quantity for ${line.name}`}
+            accessibilityRole="button"
+            onPress={() => {
+              const current = parseCartQuantity(line.quantityText) ?? 1;
+              const next = quantityToInput(stepQuantity(current, -1));
+              onQuantity(line.key, next);
+              onQuantityCommit?.(line.key, next);
+            }}
+            style={styles.step}
+          >
+            <Text style={styles.stepLabel}>−</Text>
+          </Pressable>
+          <TextInput
+            accessibilityLabel={`Quantity for ${line.name}`}
+            keyboardType="decimal-pad"
+            onBlur={() => onQuantityCommit?.(line.key, line.quantityText)}
+            onChangeText={(value) => onQuantity(line.key, value)}
+            style={styles.qtyInput}
+            value={line.quantityText}
+          />
+          <Pressable
+            accessibilityLabel={`Increase quantity for ${line.name}`}
+            accessibilityRole="button"
+            onPress={() => {
+              const current = parseCartQuantity(line.quantityText) ?? 1;
+              const next = quantityToInput(stepQuantity(current, 1));
+              onQuantity(line.key, next);
+              onQuantityCommit?.(line.key, next);
+            }}
+            style={styles.step}
+          >
+            <Text style={styles.stepLabel}>+</Text>
+          </Pressable>
+          <Pressable accessibilityLabel={`Remove ${line.name}`} accessibilityRole="button" onPress={() => onRemove(line.key)}>
+            <Text style={styles.removeLabel}>Remove</Text>
+          </Pressable>
+        </View>
+      )}
+      {quantity == null ? <Text style={styles.error}>Enter a quantity greater than zero.</Text> : null}
+      <Pressable accessibilityRole="link" onPress={() => openExternal(link.href)}>
+        <Text style={styles.link}>{link.label}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function budgetCart(cart: SavedCart) {
+  return { boughtAt: cart.boughtAt, countedTotal: cart.countedTotal };
+}
+
+function activeFrom(rollup: ReturnType<typeof rollupCart>, boughtAt: string | null) {
+  return {
+    boughtAt,
+    liveTotal: rollup.liveTotal,
+    sampleTotal: rollup.sampleTotal,
+    hasSample: rollup.hasSample,
+    pending: rollup.pendingCount > 0,
+  };
+}
+
+function pricedFrom(lines: EditorLine[], lookups: Record<string, PriceLookupState>, ready: boolean) {
+  const rows: { line: EditorLine; quantity: number; quote: PriceQuote }[] = [];
+  const quotes: PriceQuote[] = [];
+  let invalid = false;
+  for (const line of lines) {
+    const quote = line.frozenQuote ?? liveQuote(line.barcode, lookups, ready);
+    quotes.push(quote);
+    const quantity = parseCartQuantity(line.quantityText);
+    if (quantity == null) {
+      invalid = true;
+      continue;
+    }
+    rows.push({ line, quantity, quote });
+  }
+  return { rows, quotes, invalid, rollup: rollupCart(rows) };
+}
+
+function liveQuote(barcode: string | null, lookups: Record<string, PriceLookupState>, ready: boolean): PriceQuote {
+  if (!barcode || !/^\d{8,14}$/.test(barcode)) {
+    return quoteForLine({ hasBarcode: false, status: 'missing', offer: null });
+  }
+  const state = lookups[barcode];
+  if (!ready || !state) return quoteForLine({ hasBarcode: true, status: 'loading', offer: null });
+  if (state.status === 'error') {
+    return quoteForLine({ hasBarcode: true, status: 'error', offer: null, errorMessage: state.message });
+  }
+  if (state.status !== 'ready') return quoteForLine({ hasBarcode: true, status: 'loading', offer: null });
+  const offer = state.result.retailers.find((row) => row.retailer === 'kroger') ?? null;
+  return quoteForLine({ hasBarcode: true, status: 'ready', offer });
+}
+
+function barcodeKeyFor(lines: EditorLine[]): string {
+  return [...new Set(lines.filter((line) => !line.frozenQuote && line.barcode && /^\d{8,14}$/.test(line.barcode)).map((line) => line.barcode as string))]
+    .sort()
+    .join(',');
+}
+
+function useQuotes(barcodeKey: string, zip: string, attempt = 0) {
+  const requestKey = `${attempt}|${zip}|${barcodeKey}`;
+  const [quotes, setQuotes] = useState<{ key: string; values: Record<string, PriceLookupState> }>({ key: '', values: {} });
+  useEffect(() => {
+    if (!barcodeKey) return undefined;
+    let cancelled = false;
+    const codes = barcodeKey.split(',');
+    void Promise.all(codes.map(async (code) => [code, await fetchPriceLookup(code, zip)] as const)).then((rows) => {
+      if (cancelled) return;
+      setQuotes({ key: requestKey, values: Object.fromEntries(rows) });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [barcodeKey, requestKey, zip]);
+  const ready = barcodeKey === '' || quotes.key === requestKey;
+  return { values: ready ? quotes.values : {}, ready };
+}
+
+function PrimaryButton({ disabled, label, onPress }: { disabled: boolean; label: string; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed, disabled && styles.disabled]}
+    >
+      <Text style={styles.primaryButtonLabel}>{label}</Text>
+    </Pressable>
+  );
+}
+
+async function copyText(value: string): Promise<boolean> {
+  if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    await Share.share({ message: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function openExternal(url: string) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  void Linking.openURL(url);
+}
+
+function useSupabaseRestock(): CartController {
+  const [carts, setCarts] = useState<SavedCart[]>([]);
+  const [budget, setBudget] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(async () => {
+    const result = await fetchRestock();
+    setCarts(result.carts);
+    setBudget(result.budget);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchRestock()
+      .then((result) => {
+        if (cancelled) return;
+        setCarts(result.carts);
+        setBudget(result.budget);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load carts.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function guard<T>(work: () => Promise<T>, fallback: T, reload = true): Promise<T> {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await work();
+      if (reload) await refresh();
+      return result;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong.');
+      return fallback;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return {
+    carts,
+    budget,
+    loading,
+    busy,
+    error,
+    saveBudget: (amount) =>
+      guard(async () => {
+        const userId = await requireUserId();
+        const { error: saveError } = await supabase.from('grocery_budgets').upsert({
+          user_id: userId,
+          monthly_amount: amount,
+          updated_at: new Date().toISOString(),
+        });
+        if (saveError) throw new Error(friendlyError(saveError.message));
+        return true;
+      }, false),
+    createCart: (name, lines) =>
+      guard(async () => {
+        const trimmed = cleanName(name);
+        const { data, error: insertError } = await supabase.from('restock_carts').insert({ name: trimmed }).select('id').single();
+        if (insertError) throw new Error(friendlyError(insertError.message));
+        const id = String(data.id);
+        if (lines.length > 0) {
+          const { error: itemError } = await supabase.from('restock_cart_items').insert(lines.map((line) => lineInsert(id, line)));
+          if (itemError) {
+            await supabase.from('restock_carts').delete().eq('id', id);
+            throw new Error(friendlyError(itemError.message));
+          }
+        }
+        return id;
+      }, null),
+    renameCart: (id, name) =>
+      guard(async () => {
+        const { error: updateError } = await supabase.from('restock_carts').update({ name: cleanName(name) }).eq('id', id);
+        if (updateError) throw new Error(friendlyError(updateError.message));
+        return true;
+      }, false),
+    setLineQuantity: (cartId, lineId, quantity) =>
+      guard(async () => {
+        const { error: updateError } = await supabase
+          .from('restock_cart_items')
+          .update({ quantity })
+          .eq('id', lineId)
+          .eq('cart_id', cartId);
+        if (updateError) throw new Error(friendlyError(updateError.message));
+        return true;
+      }, false),
+    removeLine: (cartId, lineId) =>
+      guard(async () => {
+        const { error: deleteError } = await supabase.from('restock_cart_items').delete().eq('id', lineId).eq('cart_id', cartId);
+        if (deleteError) throw new Error(friendlyError(deleteError.message));
+        return true;
+      }, false),
+    addLine: (cartId, line) =>
+      guard(async () => {
+        const { error: insertError } = await supabase.from('restock_cart_items').insert(lineInsert(cartId, line));
+        if (insertError) throw new Error(friendlyError(insertError.message));
+        return true;
+      }, false),
+    deleteCart: (id) =>
+      guard(async () => {
+        const { error: deleteError } = await supabase.from('restock_carts').delete().eq('id', id);
+        if (deleteError) throw new Error(friendlyError(deleteError.message));
+        return true;
+      }, false),
+    markBought: (id, snapshot) =>
+      guard(async () => {
+        const { error: updateError } = await supabase
+          .from('restock_carts')
+          .update({
+            bought_at: new Date().toISOString(),
+            counted_total: snapshot.countedTotal,
+            sample_total: snapshot.sampleTotal,
+            unpriced_count: snapshot.unpricedCount,
+          })
+          .eq('id', id);
+        if (updateError) throw new Error(friendlyError(updateError.message));
+        await Promise.all(
+          snapshot.lines.map(async (line) => {
+            const { error: lineError } = await supabase
+              .from('restock_cart_items')
+              .update({
+                unit_price: line.unitPrice,
+                regular_price: line.regularPrice,
+                price_mode: line.priceMode,
+                deal_label: line.dealLabel,
+                product_url: line.productUrl,
+              })
+              .eq('id', line.id);
+            if (lineError) throw new Error(friendlyError(lineError.message));
+          }),
+        );
+        return true;
+      }, false),
+    clearBought: (id) =>
+      guard(async () => {
+        const { error: updateError } = await supabase
+          .from('restock_carts')
+          .update({ bought_at: null, counted_total: null, sample_total: null, unpriced_count: null })
+          .eq('id', id);
+        if (updateError) throw new Error(friendlyError(updateError.message));
+        const { error: lineError } = await supabase
+          .from('restock_cart_items')
+          .update({ unit_price: null, regular_price: null, price_mode: null, deal_label: null, product_url: null })
+          .eq('cart_id', id);
+        if (lineError) throw new Error(friendlyError(lineError.message));
+        return true;
+      }, false),
+    createShare: (payload) =>
+      guard(async () => {
+        const token = newShareToken();
+        const { error: insertError } = await supabase.from('restock_shares').insert({ token, payload });
+        if (insertError) throw new Error(friendlyError(insertError.message));
+        const base = currentPageBase();
+        return base ? restockShareUrl(base, token) : shareListText(payload);
+      }, null, false),
+  };
+}
+
+function usePreviewRestock(): CartController {
+  const [carts, setCarts] = useState<SavedCart[]>([]);
+  const [budget, setBudget] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const nextId = useRef(1);
+
+  function guard<T>(work: () => T, fallback: T): T {
+    setError('');
+    try {
+      return work();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong.');
+      return fallback;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return {
+    carts,
+    budget,
+    loading: false,
+    busy,
+    error,
+    saveBudget: async (amount) => guard(() => {
+      setBudget(amount);
+      return true;
+    }, false),
+    createCart: async (name, lines) =>
+      guard(() => {
+        const id = `preview-cart-${nextId.current}`;
+        nextId.current += 1;
+        const cart: SavedCart = {
+          id,
+          name: cleanName(name),
+          boughtAt: null,
+          countedTotal: null,
+          sampleTotal: null,
+          unpricedCount: null,
+          createdAt: new Date().toISOString(),
+          lines: lines.map((line, index) => ({
+            id: `${id}-${index}`,
+            pantryItemId: line.pantryItemId,
+            name: line.name,
+            quantity: line.quantity,
+            unit: line.unit,
+            barcode: line.barcode,
+            unitPrice: null,
+            regularPrice: null,
+            priceMode: null,
+            dealLabel: null,
+            productUrl: null,
+          })),
+        };
+        setCarts((current) => [cart, ...current]);
+        return id;
+      }, null),
+    renameCart: async (id, name) =>
+      guard(() => {
+        const trimmed = cleanName(name);
+        setCarts((current) => current.map((cart) => (cart.id === id ? { ...cart, name: trimmed } : cart)));
+        return true;
+      }, false),
+    setLineQuantity: async (cartId, lineId, quantity) =>
+      guard(() => {
+        setCarts((current) =>
+          current.map((cart) =>
+            cart.id === cartId
+              ? { ...cart, lines: cart.lines.map((line) => (line.id === lineId ? { ...line, quantity } : line)) }
+              : cart,
+          ),
+        );
+        return true;
+      }, false),
+    removeLine: async (cartId, lineId) =>
+      guard(() => {
+        setCarts((current) =>
+          current.map((cart) => (cart.id === cartId ? { ...cart, lines: cart.lines.filter((line) => line.id !== lineId) } : cart)),
+        );
+        return true;
+      }, false),
+    addLine: async (cartId, line) =>
+      guard(() => {
+        setCarts((current) =>
+          current.map((cart) =>
+            cart.id === cartId
+              ? {
+                  ...cart,
+                  lines: [
+                    ...cart.lines,
+                    {
+                      id: `${cartId}-${cart.lines.length + 1}-${line.name}`,
+                      pantryItemId: line.pantryItemId,
+                      name: line.name,
+                      quantity: line.quantity,
+                      unit: line.unit,
+                      barcode: line.barcode,
+                      unitPrice: null,
+                      regularPrice: null,
+                      priceMode: null,
+                      dealLabel: null,
+                      productUrl: null,
+                    },
+                  ],
+                }
+              : cart,
+          ),
+        );
+        return true;
+      }, false),
+    deleteCart: async (id) =>
+      guard(() => {
+        setCarts((current) => current.filter((cart) => cart.id !== id));
+        return true;
+      }, false),
+    markBought: async (id, snapshot) =>
+      guard(() => {
+        const byId = new Map(snapshot.lines.map((line) => [line.id, line]));
+        setCarts((current) =>
+          current.map((cart) => {
+            if (cart.id !== id) return cart;
+            return {
+              ...cart,
+              boughtAt: new Date().toISOString(),
+              countedTotal: snapshot.countedTotal,
+              sampleTotal: snapshot.sampleTotal,
+              unpricedCount: snapshot.unpricedCount,
+              lines: cart.lines.map((line) => {
+                const saved = byId.get(line.id);
+                if (!saved) return line;
+                return {
+                  ...line,
+                  unitPrice: saved.unitPrice,
+                  regularPrice: saved.regularPrice,
+                  priceMode: saved.priceMode,
+                  dealLabel: saved.dealLabel,
+                  productUrl: saved.productUrl,
+                };
+              }),
+            };
+          }),
+        );
+        return true;
+      }, false),
+    clearBought: async (id) =>
+      guard(() => {
+        setCarts((current) =>
+          current.map((cart) =>
+            cart.id === id
+              ? {
+                  ...cart,
+                  boughtAt: null,
+                  countedTotal: null,
+                  sampleTotal: null,
+                  unpricedCount: null,
+                  lines: cart.lines.map((line) => ({
+                    ...line,
+                    unitPrice: null,
+                    regularPrice: null,
+                    priceMode: null,
+                    dealLabel: null,
+                    productUrl: null,
+                  })),
+                }
+              : cart,
+          ),
+        );
+        return true;
+      }, false),
+    createShare: async (payload) =>
+      guard(() => {
+        const token = newShareToken();
+        rememberShare(token, payload);
+        const base = currentPageBase() || 'http://127.0.0.1/';
+        return restockShareUrl(base, token);
+      }, null),
+  };
+}
+
+type CartRecord = {
+  id: string;
+  name: string;
+  bought_at: string | null;
+  counted_total: number | string | null;
+  sample_total: number | string | null;
+  unpriced_count: number | string | null;
+  created_at: string;
+  restock_cart_items: CartItemRecord[] | null;
+};
+
+type CartItemRecord = {
+  id: string;
+  pantry_item_id: string | null;
+  name: string;
+  quantity: number | string;
+  unit: string | null;
+  barcode: string | null;
+  unit_price: number | string | null;
+  regular_price: number | string | null;
+  price_mode: string | null;
+  deal_label: string | null;
+  product_url: string | null;
+  created_at?: string;
+};
+
+async function fetchRestock(): Promise<{ carts: SavedCart[]; budget: number | null }> {
+  const [cartResult, budgetResult] = await Promise.all([
+    supabase
+      .from('restock_carts')
+      .select(
+        'id, name, bought_at, counted_total, sample_total, unpriced_count, created_at, restock_cart_items(id, pantry_item_id, name, quantity, unit, barcode, unit_price, regular_price, price_mode, deal_label, product_url, created_at)',
+      )
+      .order('created_at', { ascending: false }),
+    supabase.from('grocery_budgets').select('monthly_amount').maybeSingle(),
+  ]);
+  if (cartResult.error) throw new Error(friendlyError(cartResult.error.message));
+  if (budgetResult.error) throw new Error(friendlyError(budgetResult.error.message));
+  return {
+    carts: ((cartResult.data ?? []) as CartRecord[]).map(mapCart),
+    budget: budgetResult.data ? numberOrNull(budgetResult.data.monthly_amount) : null,
+  };
+}
+
+function mapCart(row: CartRecord): SavedCart {
+  const lines = [...(row.restock_cart_items ?? [])].sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
+  return {
+    id: row.id,
+    name: row.name,
+    boughtAt: row.bought_at,
+    countedTotal: numberOrNull(row.counted_total),
+    sampleTotal: numberOrNull(row.sample_total),
+    unpricedCount: numberOrNull(row.unpriced_count),
+    createdAt: row.created_at,
+    lines: lines.map((line) => ({
+      id: line.id,
+      pantryItemId: line.pantry_item_id,
+      name: line.name,
+      quantity: Number(line.quantity),
+      unit: line.unit,
+      barcode: line.barcode,
+      unitPrice: numberOrNull(line.unit_price),
+      regularPrice: numberOrNull(line.regular_price),
+      priceMode: line.price_mode,
+      dealLabel: line.deal_label,
+      productUrl: line.product_url,
+    })),
+  };
+}
+
+function lineInsert(cartId: string, line: DraftLine) {
+  return {
+    cart_id: cartId,
+    pantry_item_id: line.pantryItemId,
+    name: line.name,
+    quantity: line.quantity,
+    unit: line.unit,
+    barcode: line.barcode,
+  };
+}
+
+function numberOrNull(value: number | string | null | undefined): number | null {
+  if (value == null || value === '') return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function cleanName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 80) throw new Error('Enter a cart name of 80 characters or less.');
+  return trimmed;
+}
+
+async function requireUserId(): Promise<string> {
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) throw new Error('Sign in again to save a budget.');
+  return data.user.id;
+}
+
+function friendlyError(message: string): string {
+  if (/restock_|grocery_budget|schema cache|low_stock_at/i.test(message)) {
+    return `${message} Apply the restock migration in the Supabase SQL editor, then reload.`;
+  }
+  return message;
+}
+
+const styles = StyleSheet.create({
+  previewPage: { alignSelf: 'center', flex: 1, maxWidth: 560, paddingHorizontal: 20, paddingTop: 18, width: '100%' },
+  fill: { flex: 1 },
+  previewTitle: { color: '#183b2c', fontSize: 32, fontWeight: '700', marginBottom: 8, marginTop: 8 },
+  eyebrow: { color: '#52735e', fontSize: 12, fontWeight: '700', letterSpacing: 1.4 },
+  banner: {
+    backgroundColor: '#fff4e5',
+    borderColor: '#e2c08a',
+    borderRadius: 12,
+    borderWidth: 1,
+    color: '#7a4e12',
+    fontSize: 14,
+    fontWeight: '700',
+    lineHeight: 20,
+    marginBottom: 12,
+    padding: 12,
+  },
+  zipLabel: { color: '#183b2c', fontSize: 13, fontWeight: '700', marginBottom: 6 },
+  list: { flex: 1 },
+  listContent: { paddingBottom: 32 },
+  loader: { marginTop: 24 },
+  card: { backgroundColor: '#e9eee4', borderRadius: 18, marginBottom: 16, padding: 16 },
+  section: { marginBottom: 16 },
+  sectionTitle: { color: '#183b2c', fontSize: 20, fontWeight: '700', marginBottom: 8 },
+  hint: { color: '#5f6d64', fontSize: 14, lineHeight: 20, marginBottom: 8 },
+  fieldLabel: { color: '#183b2c', fontSize: 13, fontWeight: '700', marginBottom: 6 },
+  input: {
+    backgroundColor: '#fff',
+    borderColor: '#e1e6dc',
+    borderRadius: 12,
+    borderWidth: 1,
+    color: '#183b2c',
+    fontSize: 16,
+    marginBottom: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  primaryButton: {
+    alignItems: 'center',
+    backgroundColor: '#2f6b4f',
+    borderRadius: 12,
+    justifyContent: 'center',
+    minHeight: 48,
+    paddingHorizontal: 18,
+  },
+  primaryButtonLabel: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  pressed: { opacity: 0.82 },
+  disabled: { opacity: 0.6 },
+  textButton: { alignItems: 'center', marginTop: 12, minHeight: 44, justifyContent: 'center' },
+  textButtonLabel: { color: '#2f6b4f', fontSize: 15, fontWeight: '700' },
+  error: { color: '#a3483d', fontSize: 14, lineHeight: 20, marginBottom: 8 },
+  compactRow: { borderTopColor: '#d5ddd4', borderTopWidth: 1, paddingVertical: 8 },
+  cartRow: { backgroundColor: '#fff', borderRadius: 14, marginBottom: 10, padding: 14 },
+  itemCard: { backgroundColor: '#fff', borderRadius: 14, marginBottom: 10, padding: 14 },
+  itemName: { color: '#183b2c', fontSize: 16, fontWeight: '700' },
+  muted: { color: '#68746c', fontSize: 14, lineHeight: 20, marginTop: 4 },
+  price: { color: '#183b2c', fontSize: 18, fontWeight: '700', marginTop: 6 },
+  was: { color: '#7d857e', fontSize: 14, marginTop: 2, textDecorationLine: 'line-through' },
+  deal: { color: '#a3483d', fontSize: 14, fontWeight: '700', marginTop: 4 },
+  savings: { color: '#2f6b4f', fontSize: 14, fontWeight: '600', marginTop: 2 },
+  totalCard: { backgroundColor: '#fff', borderRadius: 14, marginBottom: 12, padding: 14 },
+  totalValue: { color: '#183b2c', fontSize: 28, fontWeight: '700' },
+  budgetLines: { marginBottom: 12 },
+  stepRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  step: {
+    alignItems: 'center',
+    backgroundColor: '#e9eee4',
+    borderRadius: 10,
+    height: 44,
+    justifyContent: 'center',
+    width: 44,
+  },
+  stepLabel: { color: '#183b2c', fontSize: 22, fontWeight: '700' },
+  qtyInput: {
+    backgroundColor: '#f4f5ef',
+    borderColor: '#e1e6dc',
+    borderRadius: 10,
+    borderWidth: 1,
+    color: '#183b2c',
+    fontSize: 16,
+    minHeight: 44,
+    textAlign: 'center',
+    width: 72,
+  },
+  removeLabel: { color: '#a3483d', fontSize: 14, fontWeight: '700' },
+  link: { color: '#2f6b4f', fontSize: 14, fontWeight: '700', marginTop: 8 },
+  linkField: {
+    backgroundColor: '#fff',
+    borderColor: '#e1e6dc',
+    borderRadius: 12,
+    borderWidth: 1,
+    color: '#183b2c',
+    fontSize: 14,
+    marginTop: 12,
+    padding: 12,
+  },
+  back: { alignSelf: 'flex-start', marginBottom: 8, minHeight: 44, justifyContent: 'center' },
+  inlineLoader: { alignSelf: 'flex-start', marginTop: 8 },
+});
