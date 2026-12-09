@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -46,7 +46,9 @@ import {
 } from '../restock';
 import type { PantryItem } from '../types';
 import type { KrogerNotice } from '../krogerClient';
-import { KitchenTabs } from './KitchenTabs';
+import { colors, radius, space, type as textType } from '../theme';
+import { AppShell, type AppTab } from './AppChrome';
+import { Icon } from './Icon';
 import { KrogerCartPanel } from './KrogerCartPanel';
 import { rememberShare } from './SharedRestockList';
 import { supabase } from '../lib/supabase';
@@ -118,7 +120,7 @@ type EditorLine = {
 
 type Screen = { kind: 'list' } | { kind: 'suggested' } | { kind: 'cart'; id: string };
 
-const PREVIEW_ITEMS: PantryItem[] = [
+export const PREVIEW_ITEMS: PantryItem[] = [
   fixture('milk', 'Kroger 2% Reduced Fat Milk', 0, 'gal', 'fridge', '0001111041700', 1),
   fixture('peanut', 'Kroger Creamy Peanut Butter', 1, 'jar', 'pantry', '0001111001618', 1),
   fixture('spaghetti', 'Kroger Spaghetti', 0, 'box', 'pantry', '0001111085107', 2),
@@ -156,11 +158,13 @@ export function RestockCarts({
   zip,
   krogerNotice = null,
   krogerRefresh = 0,
+  priceRefresh = 0,
 }: {
   pantryItems: PantryItem[];
   zip: string;
   krogerNotice?: KrogerNotice;
   krogerRefresh?: number;
+  priceRefresh?: number;
 }) {
   const controller = useSupabaseRestock();
   return (
@@ -169,6 +173,7 @@ export function RestockCarts({
       krogerNotice={krogerNotice}
       krogerRefresh={krogerRefresh}
       pantryItems={pantryItems}
+      priceRefresh={priceRefresh}
       zip={zip}
     />
   );
@@ -182,44 +187,62 @@ export function RestockPreview({
   krogerRefresh?: number;
 } = {}) {
   const [zip, setZip] = useState('45202');
-  const [tab, setTab] = useState<'pantry' | 'carts'>('carts');
+  const [tab, setTab] = useState<AppTab>('shopping');
+  const [priceRefresh, setPriceRefresh] = useState(0);
   const controller = usePreviewRestock();
   const restockCount = PREVIEW_ITEMS.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length;
   return (
-    <View style={styles.previewPage}>
-      <Text style={styles.eyebrow}>SAMPLE PREVIEW</Text>
-      <Text style={styles.previewTitle}>Smart Pantry</Text>
-      <Text style={styles.banner}>
-        Sample preview, not your pantry. Prices use the same lookup as the app. Without Kroger credentials they are labeled Sample and are not counted as spending.
-      </Text>
-      <KitchenTabs onChange={setTab} restockCount={restockCount} tab={tab} />
-      {tab === 'pantry' ? (
-        <Text style={styles.hint}>Sign in to use your pantry. This preview fills the Carts tab with sample items.</Text>
+    <AppShell
+      onChange={setTab}
+      onSync={() => setPriceRefresh((value) => value + 1)}
+      restockCount={restockCount}
+      subtitle="Sample preview"
+      tab={tab}
+    >
+      {tab !== 'shopping' ? (
+        <ScrollView contentContainerStyle={styles.previewIntro}>
+          <Text style={styles.banner}>
+            Sample preview, not your pantry. Prices use the same lookup as the app. Without Kroger credentials they are labeled Sample and are not counted as spending.
+          </Text>
+          {tab === 'pantry' ? (
+            <Text style={styles.hint}>Sign in to use your pantry. This preview fills Shopping with sample items.</Text>
+          ) : (
+            <Text style={styles.hint}>
+              Sign in to connect Kroger, save a ZIP on this phone, and edit the monthly budget. This preview keeps the ZIP on Shopping.
+            </Text>
+          )}
+        </ScrollView>
       ) : (
-        <>
-          <View style={styles.fill}>
-            <Text style={styles.zipLabel}>Prices near</Text>
-            <TextInput
-              accessibilityLabel="ZIP code for Kroger"
-              keyboardType="number-pad"
-              maxLength={5}
-              onChangeText={(value) => setZip(value.replace(/\D/g, '').slice(0, 5))}
-              placeholder="ZIP code for Kroger"
-              placeholderTextColor="#7d857e"
-              style={styles.input}
-              value={zip}
-            />
-            <RestockCartsView
-              controller={controller}
-              krogerNotice={krogerNotice}
-              krogerRefresh={krogerRefresh}
-              pantryItems={PREVIEW_ITEMS}
-              zip={zip}
-            />
-          </View>
-        </>
+        <View style={styles.fill}>
+          <RestockCartsView
+            header={
+              <View>
+                <Text style={styles.banner}>
+                  Sample preview, not your pantry. Prices use the same lookup as the app. Without Kroger credentials they are labeled Sample and are not counted as spending.
+                </Text>
+                <Text style={styles.zipLabel}>Prices near</Text>
+                <TextInput
+                  accessibilityLabel="ZIP code for Kroger"
+                  keyboardType="number-pad"
+                  maxLength={5}
+                  onChangeText={(value) => setZip(value.replace(/\D/g, '').slice(0, 5))}
+                  placeholder="ZIP code for Kroger"
+                  placeholderTextColor={colors.outline}
+                  style={styles.input}
+                  value={zip}
+                />
+              </View>
+            }
+            controller={controller}
+            krogerNotice={krogerNotice}
+            krogerRefresh={krogerRefresh}
+            pantryItems={PREVIEW_ITEMS}
+            priceRefresh={priceRefresh}
+            zip={zip}
+          />
+        </View>
       )}
-    </View>
+    </AppShell>
   );
 }
 
@@ -229,12 +252,16 @@ function RestockCartsView({
   zip,
   krogerNotice,
   krogerRefresh,
+  priceRefresh,
+  header = null,
 }: {
   controller: CartController;
   pantryItems: PantryItem[];
   zip: string;
   krogerNotice: KrogerNotice;
   krogerRefresh: number;
+  priceRefresh: number;
+  header?: ReactNode;
 }) {
   const [screen, setScreen] = useState<Screen>({ kind: 'list' });
   const [removed, setRemoved] = useState<string[]>([]);
@@ -345,6 +372,8 @@ function RestockCartsView({
         readOnly={Boolean(cart?.boughtAt)}
         krogerNotice={krogerNotice}
         krogerRefresh={krogerRefresh}
+        header={header}
+        priceRefresh={priceRefresh}
         zip={zip}
       />
     );
@@ -352,6 +381,7 @@ function RestockCartsView({
 
   return (
     <ScrollView contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" style={styles.list}>
+      {header}
       {krogerNotice ? (
         <Text accessibilityRole="alert" style={krogerNotice.ok ? styles.hint : styles.error}>
           {krogerNotice.text}
@@ -384,6 +414,7 @@ function RestockCartsView({
           setAdded([]);
           setQuantities({});
         }}
+        priceRefresh={priceRefresh}
         zip={zip}
       />
       <SavedCartList
@@ -502,6 +533,7 @@ function SuggestionSummary({
   budget,
   carts,
   zip,
+  priceRefresh,
   onOpen,
   onReset,
 }: {
@@ -509,11 +541,12 @@ function SuggestionSummary({
   budget: number | null;
   carts: SavedCart[];
   zip: string;
+  priceRefresh: number;
   onOpen: () => void;
   onReset: () => void;
 }) {
   const barcodeKey = barcodeKeyFor(lines);
-  const lookups = useQuotes(barcodeKey, zip);
+  const lookups = useQuotes(barcodeKey, zip, 0, priceRefresh);
   const priced = pricedFrom(lines, lookups.values, lookups.ready);
   const budgetLines = describeBudget({
     monthlyBudget: budget,
@@ -655,6 +688,8 @@ function CartEditor({
   onShare,
   krogerNotice,
   krogerRefresh,
+  priceRefresh,
+  header,
 }: {
   lines: EditorLine[];
   initialName: string;
@@ -684,6 +719,8 @@ function CartEditor({
   onShare: (payload: SharePayload) => Promise<string | null>;
   krogerNotice: KrogerNotice;
   krogerRefresh: number;
+  priceRefresh: number;
+  header?: ReactNode;
 }) {
   const [name, setName] = useState(initialName);
   const [confirm, setConfirm] = useState<'buy' | 'delete' | 'undo' | null>(null);
@@ -692,7 +729,7 @@ function CartEditor({
   const [copied, setCopied] = useState(false);
   const [localError, setLocalError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const lookups = useQuotes(barcodeKeyFor(lines), zip, attempt);
+  const lookups = useQuotes(barcodeKeyFor(lines), zip, attempt, priceRefresh);
   const priced = pricedFrom(lines, lookups.values, lookups.ready);
   const present = new Set(lines.map((line) => line.pantryItemId).filter((id): id is string => Boolean(id)));
   const choices = pantryItems.filter((item) => !present.has(item.id));
@@ -729,6 +766,7 @@ function CartEditor({
 
   return (
     <ScrollView contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" style={styles.list}>
+      {header}
       <Pressable accessibilityRole="button" onPress={onBack} style={styles.back}>
         <Text style={styles.textButtonLabel}>Back to carts</Text>
       </Pressable>
@@ -933,40 +971,42 @@ function CartLine({
         </Text>
       ) : (
         <View style={styles.stepRow}>
-          <Pressable
-            accessibilityLabel={`Decrease quantity for ${line.name}`}
-            accessibilityRole="button"
-            onPress={() => {
-              const current = parseCartQuantity(line.quantityText) ?? 1;
-              const next = quantityToInput(stepQuantity(current, -1));
-              onQuantity(line.key, next);
-              onQuantityCommit?.(line.key, next);
-            }}
-            style={styles.step}
-          >
-            <Text style={styles.stepLabel}>−</Text>
-          </Pressable>
-          <TextInput
-            accessibilityLabel={`Quantity for ${line.name}`}
-            keyboardType="decimal-pad"
-            onBlur={() => onQuantityCommit?.(line.key, line.quantityText)}
-            onChangeText={(value) => onQuantity(line.key, value)}
-            style={styles.qtyInput}
-            value={line.quantityText}
-          />
-          <Pressable
-            accessibilityLabel={`Increase quantity for ${line.name}`}
-            accessibilityRole="button"
-            onPress={() => {
-              const current = parseCartQuantity(line.quantityText) ?? 1;
-              const next = quantityToInput(stepQuantity(current, 1));
-              onQuantity(line.key, next);
-              onQuantityCommit?.(line.key, next);
-            }}
-            style={styles.step}
-          >
-            <Text style={styles.stepLabel}>+</Text>
-          </Pressable>
+          <View style={styles.stepper}>
+            <Pressable
+              accessibilityLabel={`Decrease quantity for ${line.name}`}
+              accessibilityRole="button"
+              onPress={() => {
+                const current = parseCartQuantity(line.quantityText) ?? 1;
+                const next = quantityToInput(stepQuantity(current, -1));
+                onQuantity(line.key, next);
+                onQuantityCommit?.(line.key, next);
+              }}
+              style={styles.step}
+            >
+              <Icon color={colors.onSurface} name="remove" size={18} />
+            </Pressable>
+            <TextInput
+              accessibilityLabel={`Quantity for ${line.name}`}
+              keyboardType="decimal-pad"
+              onBlur={() => onQuantityCommit?.(line.key, line.quantityText)}
+              onChangeText={(value) => onQuantity(line.key, value)}
+              style={styles.qtyInput}
+              value={line.quantityText}
+            />
+            <Pressable
+              accessibilityLabel={`Increase quantity for ${line.name}`}
+              accessibilityRole="button"
+              onPress={() => {
+                const current = parseCartQuantity(line.quantityText) ?? 1;
+                const next = quantityToInput(stepQuantity(current, 1));
+                onQuantity(line.key, next);
+                onQuantityCommit?.(line.key, next);
+              }}
+              style={[styles.step, styles.stepPlus]}
+            >
+              <Icon color={colors.onPrimary} name="add" size={18} />
+            </Pressable>
+          </View>
           <Pressable accessibilityLabel={`Remove ${line.name}`} accessibilityRole="button" onPress={() => onRemove(line.key)}>
             <Text style={styles.removeLabel}>Remove</Text>
           </Pressable>
@@ -1031,8 +1071,8 @@ function barcodeKeyFor(lines: EditorLine[]): string {
     .join(',');
 }
 
-function useQuotes(barcodeKey: string, zip: string, attempt = 0) {
-  const requestKey = `${attempt}|${zip}|${barcodeKey}`;
+function useQuotes(barcodeKey: string, zip: string, attempt = 0, refreshKey = 0) {
+  const requestKey = `${attempt}|${refreshKey}|${zip}|${barcodeKey}`;
   const [quotes, setQuotes] = useState<{ key: string; values: Record<string, PriceLookupState> }>({ key: '', values: {} });
   useEffect(() => {
     if (!barcodeKey) return undefined;
@@ -1542,101 +1582,140 @@ function friendlyError(message: string): string {
 }
 
 const styles = StyleSheet.create({
-  previewPage: { alignSelf: 'center', flex: 1, maxWidth: 560, paddingHorizontal: 20, paddingTop: 18, width: '100%' },
+  previewIntro: { padding: space.page, paddingBottom: space.section },
   fill: { flex: 1 },
-  previewTitle: { color: '#183b2c', fontSize: 32, fontWeight: '700', marginBottom: 8, marginTop: 8 },
-  eyebrow: { color: '#52735e', fontSize: 12, fontWeight: '700', letterSpacing: 1.4 },
+  previewTop: { paddingHorizontal: space.page, paddingTop: space.md },
   banner: {
-    backgroundColor: '#fff4e5',
-    borderColor: '#e2c08a',
-    borderRadius: 12,
+    ...textType.bodySm,
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.accent,
+    borderRadius: radius.card,
     borderWidth: 1,
-    color: '#7a4e12',
-    fontSize: 14,
-    fontWeight: '700',
-    lineHeight: 20,
-    marginBottom: 12,
-    padding: 12,
+    color: colors.onSecondaryContainer,
+    marginBottom: space.md,
+    padding: space.md,
   },
-  zipLabel: { color: '#183b2c', fontSize: 13, fontWeight: '700', marginBottom: 6 },
-  list: { flex: 1 },
-  listContent: { paddingBottom: 32 },
-  loader: { marginTop: 24 },
-  card: { backgroundColor: '#e9eee4', borderRadius: 18, marginBottom: 16, padding: 16 },
-  section: { marginBottom: 16 },
-  sectionTitle: { color: '#183b2c', fontSize: 20, fontWeight: '700', marginBottom: 8 },
-  hint: { color: '#5f6d64', fontSize: 14, lineHeight: 20, marginBottom: 8 },
-  fieldLabel: { color: '#183b2c', fontSize: 13, fontWeight: '700', marginBottom: 6 },
-  input: {
-    backgroundColor: '#fff',
-    borderColor: '#e1e6dc',
-    borderRadius: 12,
+  zipLabel: { ...textType.labelMd, color: colors.onSurface, marginBottom: 6 },
+  list: { flex: 1, overflow: 'hidden' },
+  listContent: { paddingBottom: space.section, paddingHorizontal: space.page },
+  loader: { marginTop: space.xl },
+  card: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
     borderWidth: 1,
-    color: '#183b2c',
-    fontSize: 16,
-    marginBottom: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
+    marginBottom: space.lg,
+    padding: space.lg,
+  },
+  section: { marginBottom: space.lg },
+  sectionTitle: { ...textType.titleLg, color: colors.onSurface, marginBottom: space.sm },
+  hint: { ...textType.bodyMd, color: colors.onSurfaceVariant, marginBottom: space.sm },
+  fieldLabel: { ...textType.labelMd, color: colors.onSurfaceVariant, marginBottom: 6 },
+  input: {
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    color: colors.onSurface,
+    fontFamily: textType.bodyMd.fontFamily,
+    fontSize: 14,
+    marginBottom: space.md,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   primaryButton: {
     alignItems: 'center',
-    backgroundColor: '#2f6b4f',
-    borderRadius: 12,
+    backgroundColor: colors.primary,
+    borderRadius: radius.control,
     justifyContent: 'center',
     minHeight: 48,
     paddingHorizontal: 18,
   },
-  primaryButtonLabel: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  primaryButtonLabel: { ...textType.labelLg, color: colors.onPrimary, textAlign: 'center' },
   pressed: { opacity: 0.82 },
-  disabled: { opacity: 0.6 },
-  textButton: { alignItems: 'center', marginTop: 12, minHeight: 44, justifyContent: 'center' },
-  textButtonLabel: { color: '#2f6b4f', fontSize: 15, fontWeight: '700' },
-  error: { color: '#a3483d', fontSize: 14, lineHeight: 20, marginBottom: 8 },
-  compactRow: { borderTopColor: '#d5ddd4', borderTopWidth: 1, paddingVertical: 8 },
-  cartRow: { backgroundColor: '#fff', borderRadius: 14, marginBottom: 10, padding: 14 },
-  itemCard: { backgroundColor: '#fff', borderRadius: 14, marginBottom: 10, padding: 14 },
-  itemName: { color: '#183b2c', fontSize: 16, fontWeight: '700' },
-  muted: { color: '#68746c', fontSize: 14, lineHeight: 20, marginTop: 4 },
-  price: { color: '#183b2c', fontSize: 18, fontWeight: '700', marginTop: 6 },
-  was: { color: '#7d857e', fontSize: 14, marginTop: 2, textDecorationLine: 'line-through' },
-  deal: { color: '#a3483d', fontSize: 14, fontWeight: '700', marginTop: 4 },
-  savings: { color: '#2f6b4f', fontSize: 14, fontWeight: '600', marginTop: 2 },
-  totalCard: { backgroundColor: '#fff', borderRadius: 14, marginBottom: 12, padding: 14 },
-  totalValue: { color: '#183b2c', fontSize: 28, fontWeight: '700' },
-  budgetLines: { marginBottom: 12 },
-  stepRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  disabled: { opacity: 0.5 },
+  textButton: { alignItems: 'center', justifyContent: 'center', marginTop: space.md, minHeight: 44 },
+  textButtonLabel: { ...textType.labelLg, color: colors.primary },
+  error: { ...textType.bodyMd, color: colors.error, marginBottom: space.sm },
+  compactRow: { borderTopColor: colors.outlineVariant, borderTopWidth: 1, paddingVertical: space.sm },
+  cartRow: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    marginBottom: space.sm,
+    padding: space.md,
+  },
+  itemCard: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    marginBottom: space.sm,
+    padding: space.lg,
+  },
+  itemName: { ...textType.titleMd, color: colors.onSurface },
+  muted: { ...textType.bodySm, color: colors.onSurfaceVariant, marginTop: 4 },
+  price: { ...textType.monoMd, color: colors.primary, marginTop: 6 },
+  was: { ...textType.monoSm, color: colors.outline, marginTop: 2, textDecorationLine: 'line-through' },
+  deal: { ...textType.bodySm, color: colors.secondary, marginTop: 4 },
+  savings: { ...textType.bodySm, color: colors.primary, marginTop: 2 },
+  totalCard: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    marginBottom: space.md,
+    padding: space.lg,
+  },
+  totalValue: { ...textType.displayLgMobile, color: colors.onSurface },
+  budgetLines: { marginBottom: space.md },
+  stepRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.sm },
+  stepper: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    padding: 4,
+  },
   step: {
     alignItems: 'center',
-    backgroundColor: '#e9eee4',
-    borderRadius: 10,
-    height: 44,
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    height: 32,
     justifyContent: 'center',
-    width: 44,
+    width: 32,
   },
-  stepLabel: { color: '#183b2c', fontSize: 22, fontWeight: '700' },
+  stepPlus: { backgroundColor: colors.primary, borderColor: colors.primary },
   qtyInput: {
-    backgroundColor: '#f4f5ef',
-    borderColor: '#e1e6dc',
-    borderRadius: 10,
-    borderWidth: 1,
-    color: '#183b2c',
-    fontSize: 16,
-    minHeight: 44,
+    ...textType.monoMd,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    color: colors.onSurface,
+    minHeight: 32,
+    paddingVertical: 0,
     textAlign: 'center',
-    width: 72,
+    width: 56,
   },
-  removeLabel: { color: '#a3483d', fontSize: 14, fontWeight: '700' },
-  link: { color: '#2f6b4f', fontSize: 14, fontWeight: '700', marginTop: 8 },
+  removeLabel: { ...textType.labelMd, color: colors.error },
+  link: { ...textType.labelMd, color: colors.primary, marginTop: space.sm },
   linkField: {
-    backgroundColor: '#fff',
-    borderColor: '#e1e6dc',
-    borderRadius: 12,
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
     borderWidth: 1,
-    color: '#183b2c',
-    fontSize: 14,
-    marginTop: 12,
+    color: colors.onSurface,
+    fontFamily: textType.monoSm.fontFamily,
+    fontSize: 12,
+    marginTop: space.md,
     padding: 12,
   },
-  back: { alignSelf: 'flex-start', marginBottom: 8, minHeight: 44, justifyContent: 'center' },
-  inlineLoader: { alignSelf: 'flex-start', marginTop: 8 },
+  back: { alignSelf: 'flex-start', justifyContent: 'center', marginBottom: space.sm, minHeight: 44 },
+  inlineLoader: { alignSelf: 'flex-start', marginTop: space.sm },
 });

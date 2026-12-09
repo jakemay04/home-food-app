@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { parseSharePayload, unpricedLabel, type SharePayload } from '../restock';
 import { supabase } from '../lib/supabase';
+import { colors, radius, space, type as textType } from '../theme';
 
 const SHARE_STORAGE_PREFIX = 'smart-pantry-share:';
 
@@ -52,7 +53,7 @@ export function SharedRestockList({ token, onClose }: { token: string; onClose: 
       <Pressable accessibilityRole="button" onPress={onClose} style={styles.back}>
         <Text style={styles.backLabel}>Back</Text>
       </Pressable>
-      {loading ? <ActivityIndicator color="#2f6b4f" /> : null}
+      {loading ? <ActivityIndicator color={colors.primary} /> : null}
       {error ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {error}
@@ -119,21 +120,35 @@ function openExternal(url: string) {
 }
 
 const styles = StyleSheet.create({
-  page: { alignSelf: 'center', flex: 1, maxWidth: 560, width: '100%' },
-  content: { padding: 20, paddingBottom: 40 },
-  back: { alignSelf: 'flex-start', marginBottom: 12, minHeight: 44, justifyContent: 'center' },
-  backLabel: { color: '#2f6b4f', fontSize: 16, fontWeight: '700' },
-  eyebrow: { color: '#52735e', fontSize: 12, fontWeight: '700', letterSpacing: 1.4 },
-  title: { color: '#183b2c', fontSize: 28, fontWeight: '700', marginTop: 6 },
-  note: { color: '#5f6d64', fontSize: 14, lineHeight: 20, marginTop: 10 },
-  total: { backgroundColor: '#fff', borderRadius: 14, marginTop: 16, padding: 14 },
-  totalLabel: { color: '#52735e', fontSize: 12, fontWeight: '700', letterSpacing: 1 },
-  totalValue: { color: '#183b2c', fontSize: 26, fontWeight: '700', marginTop: 4 },
-  muted: { color: '#68746c', fontSize: 14, lineHeight: 20, marginTop: 4 },
-  item: { backgroundColor: '#fff', borderRadius: 14, marginTop: 10, padding: 14 },
-  itemName: { color: '#183b2c', fontSize: 16, fontWeight: '700' },
-  price: { color: '#183b2c', fontSize: 16, fontWeight: '700', marginTop: 6 },
-  deal: { color: '#a3483d', fontSize: 14, fontWeight: '700', marginTop: 4 },
-  link: { color: '#2f6b4f', fontSize: 14, fontWeight: '700', marginTop: 8 },
-  error: { color: '#a3483d', fontSize: 15, lineHeight: 21, marginTop: 12 },
+  page: { flex: 1, width: '100%' },
+  content: { padding: space.page, paddingBottom: space.section },
+  back: { alignSelf: 'flex-start', justifyContent: 'center', marginBottom: space.md, minHeight: 44 },
+  backLabel: { ...textType.labelLg, color: colors.primary },
+  eyebrow: { ...textType.labelMd, color: colors.onSurfaceVariant },
+  title: { ...textType.displayLgMobile, color: colors.onSurface, marginTop: 6 },
+  note: { ...textType.bodyMd, color: colors.onSurfaceVariant, marginTop: 10 },
+  total: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    marginTop: space.lg,
+    padding: space.lg,
+  },
+  totalLabel: { ...textType.labelMd, color: colors.onSurfaceVariant },
+  totalValue: { ...textType.displayLgMobile, color: colors.onSurface, marginTop: 4 },
+  muted: { ...textType.bodySm, color: colors.onSurfaceVariant, marginTop: 4 },
+  item: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    marginTop: space.sm,
+    padding: space.lg,
+  },
+  itemName: { ...textType.titleMd, color: colors.onSurface },
+  price: { ...textType.monoMd, color: colors.primary, marginTop: 6 },
+  deal: { ...textType.bodySm, color: colors.secondary, marginTop: 4 },
+  link: { ...textType.labelMd, color: colors.primary, marginTop: 8 },
+  error: { ...textType.bodyLg, color: colors.error, marginTop: 12 },
 });

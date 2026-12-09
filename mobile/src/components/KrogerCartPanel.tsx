@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native';
+import { colors, radius, type as textType } from '../theme';
 import { isKrogerCartUrl } from '../../../shared/prices/krogerCart.ts';
 import {
   beginKrogerSignIn,
@@ -11,6 +12,7 @@ import {
   type KrogerNotice,
   type KrogerStatus,
 } from '../krogerClient';
+import { PrimaryButton, QuietButton } from './ui';
 
 export function KrogerCartPanel({
   items,
@@ -100,7 +102,7 @@ export function KrogerCartPanel({
           {error}
         </Text>
       ) : null}
-      {status == null ? <ActivityIndicator color="#2f6b4f" /> : null}
+      {status == null ? <ActivityIndicator color={colors.primary} /> : null}
       {connected ? (
         <>
           <Text style={styles.connected}>Kroger account connected.</Text>
@@ -110,9 +112,7 @@ export function KrogerCartPanel({
             onPress={() => void send()}
             testID="kroger-send-button"
           />
-          <Pressable accessibilityRole="button" disabled={busy} onPress={() => void disconnect()} style={styles.textButton}>
-            <Text style={styles.textButtonLabel}>Disconnect Kroger</Text>
-          </Pressable>
+          <QuietButton disabled={busy} label="Disconnect Kroger" onPress={() => void disconnect()} tone="error" />
         </>
       ) : status == null ? null : (
         <PrimaryButton
@@ -181,51 +181,21 @@ function openCart(url: string) {
   void Linking.openURL(url);
 }
 
-function PrimaryButton({
-  disabled,
-  label,
-  onPress,
-  testID,
-}: {
-  disabled: boolean;
-  label: string;
-  onPress: () => void;
-  testID: string;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed, disabled && styles.disabled]}
-      testID={testID}
-    >
-      <Text style={styles.primaryButtonLabel}>{label}</Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
-  card: { backgroundColor: '#e9eee4', borderRadius: 18, marginBottom: 16, padding: 16 },
-  sectionTitle: { color: '#183b2c', fontSize: 20, fontWeight: '700', marginBottom: 8 },
-  hint: { color: '#5f6d64', fontSize: 14, lineHeight: 20, marginBottom: 8 },
-  error: { color: '#a3483d', fontSize: 14, lineHeight: 20, marginBottom: 8 },
-  connected: { color: '#183b2c', fontSize: 15, fontWeight: '700', marginBottom: 10 },
-  primaryButton: {
-    alignItems: 'center',
-    backgroundColor: '#2f6b4f',
-    borderRadius: 12,
-    justifyContent: 'center',
-    minHeight: 48,
-    paddingHorizontal: 18,
+  card: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    marginBottom: 16,
+    padding: 16,
   },
-  primaryButtonLabel: { color: '#fff', fontSize: 16, fontWeight: '700', textAlign: 'center' },
-  pressed: { opacity: 0.82 },
-  disabled: { opacity: 0.6 },
-  textButton: { alignItems: 'center', justifyContent: 'center', marginTop: 12, minHeight: 44 },
-  textButtonLabel: { color: '#2f6b4f', fontSize: 15, fontWeight: '700' },
+  sectionTitle: { ...textType.titleLg, color: colors.onSurface, marginBottom: 8 },
+  hint: { ...textType.bodyMd, color: colors.onSurfaceVariant, marginBottom: 8 },
+  error: { ...textType.bodyMd, color: colors.error, marginBottom: 8 },
+  connected: { ...textType.titleMd, color: colors.onSurface, marginBottom: 10 },
   result: { marginTop: 14 },
-  resultTitle: { color: '#183b2c', fontSize: 16, fontWeight: '700', marginBottom: 6, marginTop: 8 },
+  resultTitle: { ...textType.titleMd, color: colors.onSurface, marginBottom: 6, marginTop: 8 },
   resultRow: { marginBottom: 8 },
-  itemName: { color: '#183b2c', fontSize: 16, fontWeight: '700' },
+  itemName: { ...textType.titleMd, color: colors.onSurface },
 });

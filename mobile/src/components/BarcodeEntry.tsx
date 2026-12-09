@@ -1,4 +1,6 @@
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { colors, radius, space, type } from '../theme';
+import { Icon } from './Icon';
 
 export function BarcodeEntry({
   value,
@@ -21,6 +23,7 @@ export function BarcodeEntry({
         onPress={onScan}
         style={({ pressed }) => [styles.scanButton, pressed && styles.pressed]}
       >
+        <Icon color={colors.onPrimary} name="barcode_scanner" size={20} />
         <Text style={styles.scanLabel}>Scan barcode</Text>
       </Pressable>
       <View style={styles.row}>
@@ -30,9 +33,9 @@ export function BarcodeEntry({
           onChangeText={(text) => onChangeText(text.replace(/\D/g, '').slice(0, 14))}
           onSubmitEditing={onLookup}
           placeholder="Or type a barcode"
-          placeholderTextColor="#7d857e"
+          placeholderTextColor={colors.outline}
           returnKeyType="search"
-          style={[styles.input, styles.barcodeInput]}
+          style={styles.input}
           value={value}
         />
         <Pressable
@@ -51,37 +54,41 @@ export function BarcodeEntry({
 const styles = StyleSheet.create({
   scanButton: {
     alignItems: 'center',
-    backgroundColor: '#2f6b4f',
-    borderRadius: 12,
+    backgroundColor: colors.primary,
+    borderRadius: radius.control,
+    flexDirection: 'row',
+    gap: space.sm,
     justifyContent: 'center',
-    marginBottom: 12,
-    minHeight: 50,
+    marginBottom: space.md,
+    minHeight: 48,
   },
-  scanLabel: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  row: { flexDirection: 'row', gap: 10 },
+  scanLabel: { ...type.labelLg, color: colors.onPrimary },
+  row: { flexDirection: 'row', gap: space.sm },
   input: {
-    backgroundColor: '#fff',
-    borderColor: '#e1e6dc',
-    borderRadius: 12,
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
     borderWidth: 1,
-    color: '#183b2c',
-    fontSize: 16,
-    marginBottom: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
+    color: colors.onSurface,
+    flex: 1,
+    fontFamily: type.monoMd.fontFamily,
+    fontSize: 14,
+    marginBottom: space.md,
+    minHeight: 48,
+    minWidth: 0,
+    paddingHorizontal: 12,
   },
-  barcodeInput: { flex: 1, minWidth: 0 },
   lookupButton: {
     alignItems: 'center',
-    backgroundColor: '#fff',
-    borderColor: '#2f6b4f',
-    borderRadius: 12,
-    borderWidth: 1.5,
-    height: 50,
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    height: 48,
     justifyContent: 'center',
     paddingHorizontal: 14,
   },
-  lookupLabel: { color: '#2f6b4f', fontSize: 15, fontWeight: '700' },
+  lookupLabel: { ...type.labelMd, color: colors.primary },
   pressed: { opacity: 0.82 },
-  disabled: { opacity: 0.6 },
+  disabled: { opacity: 0.5 },
 });
