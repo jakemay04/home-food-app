@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { CameraView, useCameraPermissions, type BarcodeType } from 'expo-camera';
-
-const FOOD_BARCODES: BarcodeType[] = ['ean13', 'ean8', 'upc_a', 'upc_e', 'code128', 'code39'];
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { normalizeBarcode } from '../../../shared/prices/barcode';
+import { BarcodeScannerView } from './BarcodeScannerView';
 
 export function BarcodeScannerModal({
   onClose,
@@ -39,8 +39,8 @@ export function BarcodeScannerModal({
 
   function handleScan(data: string) {
     if (locked.current) return;
-    const digits = data.replace(/\D/g, '');
-    if (digits.length < 8 || digits.length > 14) return;
+    const digits = normalizeBarcode(data);
+    if (!digits) return;
     locked.current = true;
     onScanned(digits);
     onClose();
@@ -76,14 +76,11 @@ export function BarcodeScannerModal({
         ) : null}
         {showCamera ? (
           <View style={styles.cameraWrap}>
-            <CameraView
-              barcodeScannerSettings={{ barcodeTypes: FOOD_BARCODES }}
-              facing="back"
-              onBarcodeScanned={({ data }) => handleScan(data)}
-              style={styles.camera}
-            />
-            <View pointerEvents="none" style={styles.frame} />
-            <Text style={styles.hint}>Point the camera at the barcode</Text>
+            <View style={styles.preview}>
+              <BarcodeScannerView onScanned={handleScan} />
+              <View pointerEvents="none" style={styles.frame} />
+            </View>
+            <Text style={styles.hint}>Hold the barcode steady until it is sharp</Text>
           </View>
         ) : null}
         <Pressable accessibilityRole="button" onPress={onClose} style={styles.close}>
@@ -113,8 +110,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   primaryLabel: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  cameraWrap: { flex: 1, overflow: 'hidden', borderRadius: 18 },
-  camera: { flex: 1 },
+  cameraWrap: { flex: 1, minHeight: 0 },
+  preview: {
+    backgroundColor: '#000',
+    borderRadius: 18,
+    flex: 1,
+    minHeight: 0,
+    overflow: 'hidden',
+    position: 'relative',
+  },
   frame: {
     borderColor: '#d7efe3',
     borderRadius: 16,
@@ -124,6 +128,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: '8%',
     top: '30%',
+    zIndex: 2,
   },
   hint: { color: '#fff', fontSize: 15, fontWeight: '600', marginTop: 14, textAlign: 'center' },
   close: { alignItems: 'center', paddingVertical: 18 },
