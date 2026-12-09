@@ -4,11 +4,11 @@ An application that helps manage the food in your pantry and uses automation to 
 
 ## Barcode lookup and store prices
 
-From **Add an item**, scan a food barcode or type the digits. The app looks the code up, fills in the product name when Open Food Facts knows it, and shows Kroger and Walmart prices side by side. Manual entry still works if you leave the barcode blank. Items saved with a barcode keep a price line on the pantry list.
+From **Add an item**, scan a food barcode or type the digits. The app looks the code up, fills in the product name when Open Food Facts knows it, and shows the Kroger price and any sale. Manual entry still works if you leave the barcode blank. Items saved with a barcode keep a Kroger price line on the pantry list.
 
-Retailer calls run in the Supabase Edge Function `lookup-barcode`, so Kroger and Walmart secrets stay on the server. The phone only sends the barcode, an optional ZIP code, and the signed-in user's token.
+Kroger calls run in the Supabase Edge Function `lookup-barcode`, so the client id and secret stay on the server. The phone only sends the barcode, an optional ZIP code, and the signed-in user's token.
 
-Until those secrets are set, each missing retailer is marked **Sample**. The dollar amounts are placeholders, the cards say Sample, and a banner says they are not live store prices. A retailer that is only partly configured, or a live call that fails, shows **Unavailable** and no price.
+Until those secrets are set, the Kroger card is marked **Sample**. The dollar amount is a placeholder, the card says Sample, and a banner says it is not a live Kroger price. A half-configured secret, or a live call that fails, shows **Unavailable** and no price.
 
 ### Apply the database changes
 
@@ -20,23 +20,16 @@ Copy `supabase/functions/.env.example`. Set the values as Edge Function secrets,
 
 ```bash
 supabase secrets set KROGER_CLIENT_ID=... KROGER_CLIENT_SECRET=...
-supabase secrets set WALMART_CONSUMER_ID=... WALMART_PUBLISHER_ID=... WALMART_KEY_VERSION=1
-supabase secrets set WALMART_PRIVATE_KEY="$(cat walmart-private.pem)"
 supabase functions deploy lookup-barcode
 ```
 
 | Variable | Required for live prices | Where it comes from |
 | --- | --- | --- |
-| `KROGER_CLIENT_ID` | Kroger | [Kroger developer portal](https://developer.kroger.com/). Public API, client-credentials scope `product.compact`. |
-| `KROGER_CLIENT_SECRET` | Kroger | Same app registration. |
+| `KROGER_CLIENT_ID` | Yes | [Kroger developer portal](https://developer.kroger.com/). Public API, client-credentials scope `product.compact`. |
+| `KROGER_CLIENT_SECRET` | Yes | Same app registration. |
 | `KROGER_API_BASE` | No | Defaults to `https://api.kroger.com/v1`. Certification is `https://api-ce.kroger.com/v1`. |
-| `WALMART_CONSUMER_ID` | Walmart | [Walmart Affiliate API](https://walmart.io/) consumer id. |
-| `WALMART_PRIVATE_KEY` | Walmart | Unencrypted PKCS#8 or PKCS#1 PEM. The matching public key is uploaded in the Walmart portal. |
-| `WALMART_KEY_VERSION` | No | Defaults to `1`. |
-| `WALMART_PUBLISHER_ID` | Walmart | Impact publisher id sent as `publisherId`. |
-| `WALMART_API_BASE` | No | Defaults to the Affiliate Product Lookup v2 base URL. |
 
-Hosted functions already receive `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. The function checks the caller's Supabase JWT, then calls the retailers. Kroger prices need the ZIP code at the top of the pantry screen. Walmart prices are Walmart.com online prices. Results from a successful live lookup are cached for six hours.
+Hosted functions already receive `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. The function checks the caller's Supabase JWT, then calls Kroger. Prices need the ZIP code at the top of the pantry screen so a nearby store can be chosen. A promo price of zero is not shown as a sale. Results from a successful live lookup are cached for six hours. Redeploy `lookup-barcode` after changing this function.
 
 For a local function without deploying:
 

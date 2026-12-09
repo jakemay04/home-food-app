@@ -20,7 +20,7 @@ end $$;
 comment on column public.pantry_items.barcode is
   'UPC, EAN, or GTIN digits. Null when the item was typed in without a barcode.';
 
--- Server-only cache for live Kroger and Walmart lookups. Row level security
+-- Server-only cache for live Kroger price lookups. Row level security
 -- stays on and there are no client policies, so the anon key cannot read it.
 -- lookup-barcode writes with the service role. Sample prices are not cached.
 create table if not exists public.price_cache (

@@ -6,11 +6,6 @@ function readEnv(): Record<string, string | undefined> {
     KROGER_CLIENT_ID: Deno.env.get('KROGER_CLIENT_ID'),
     KROGER_CLIENT_SECRET: Deno.env.get('KROGER_CLIENT_SECRET'),
     KROGER_API_BASE: Deno.env.get('KROGER_API_BASE'),
-    WALMART_CONSUMER_ID: Deno.env.get('WALMART_CONSUMER_ID'),
-    WALMART_PRIVATE_KEY: Deno.env.get('WALMART_PRIVATE_KEY'),
-    WALMART_KEY_VERSION: Deno.env.get('WALMART_KEY_VERSION'),
-    WALMART_PUBLISHER_ID: Deno.env.get('WALMART_PUBLISHER_ID'),
-    WALMART_API_BASE: Deno.env.get('WALMART_API_BASE'),
   };
 }
 

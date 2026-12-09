@@ -3,7 +3,6 @@ import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, Text, View } 
 import {
   formatPriceLabel,
   formatRegularLabel,
-  lowerPriceRetailer,
   productTitle,
   retailerName,
   savingsLabel,
@@ -58,7 +57,7 @@ export function PriceCompare({
     return (
       <View style={styles.loadingRow}>
         <ActivityIndicator color="#2f6b4f" />
-        <Text style={styles.muted}>Comparing Kroger and Walmart…</Text>
+        <Text style={styles.muted}>Checking the Kroger price…</Text>
       </View>
     );
   }
@@ -79,17 +78,16 @@ export function PriceCompare({
 
   const { result } = state;
   const sample = result.retailers.some((offer) => offer.mode === 'sample');
-  const lower = lowerPriceRetailer(result.retailers);
 
   return (
     <View style={styles.stack}>
       {sample ? (
         <Text accessibilityRole="alert" style={styles.banner}>
-          {result.notice ?? 'Sample prices. These are not live Kroger or Walmart prices.'}
+          {result.notice ?? 'Sample price. This is not a live Kroger price.'}
         </Text>
       ) : null}
       {result.retailers.map((offer) => (
-        <OfferCard key={offer.retailer} lower={lower === offer.retailer} offer={offer} />
+        <OfferCard key={offer.retailer} offer={offer} />
       ))}
       <Text style={styles.footnote}>
         Prices checked {new Date(result.fetchedAt).toLocaleString()}
@@ -99,7 +97,7 @@ export function PriceCompare({
   );
 }
 
-function OfferCard({ offer, lower }: { offer: RetailerOffer; lower: boolean }) {
+function OfferCard({ offer }: { offer: RetailerOffer }) {
   const price = formatPriceLabel(offer);
   const regular = formatRegularLabel(offer);
   const savings = savingsLabel(offer);
@@ -109,7 +107,7 @@ function OfferCard({ offer, lower }: { offer: RetailerOffer; lower: boolean }) {
   return (
     <View
       accessibilityLabel={price ? `${retailerName(offer.retailer)} ${modeLabel} ${price}` : `${retailerName(offer.retailer)} ${modeLabel}`}
-      style={[styles.card, modeStyle(offer.mode), lower && styles.lowerCard]}
+      style={[styles.card, modeStyle(offer.mode)]}
     >
       <View style={styles.cardTop}>
         <Text style={styles.retailer}>{retailerName(offer.retailer)}</Text>
@@ -134,11 +132,8 @@ function OfferCard({ offer, lower }: { offer: RetailerOffer; lower: boolean }) {
         </Text>
       ) : null}
       {offer.mode === 'live' && offer.availability ? <Text style={styles.store}>{offer.availability}</Text> : null}
-      {offer.mode === 'live' && offer.retailer === 'kroger' ? (
+      {offer.mode === 'live' ? (
         <Text style={styles.footnote}>Price for this store. Kroger does not confirm it is on the shelf.</Text>
-      ) : null}
-      {lower ? (
-        <Text style={styles.lowerLabel}>{offer.mode === 'sample' ? 'Lower sample price' : 'Lower price'}</Text>
       ) : null}
       {productUrl ? (
         <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(productUrl)}>
@@ -193,7 +188,6 @@ const styles = StyleSheet.create({
   sampleCard: { backgroundColor: '#fff8ee', borderColor: '#e2c08a' },
   liveCard: { backgroundColor: '#e7f3ec', borderColor: '#b7d7c4' },
   unavailableCard: { backgroundColor: '#f3f4f1', borderColor: '#d5dbd4' },
-  lowerCard: { borderColor: '#2f6b4f', borderWidth: 2 },
   cardTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   retailer: { color: '#183b2c', fontSize: 16, fontWeight: '700' },
   badge: {
@@ -215,7 +209,6 @@ const styles = StyleSheet.create({
   savings: { color: '#2f6b4f', fontSize: 14, fontWeight: '600', marginTop: 2 },
   message: { color: '#5f4b32', fontSize: 13, lineHeight: 18, marginTop: 6 },
   footnote: { color: '#68746c', fontSize: 12, lineHeight: 17, marginTop: 6 },
-  lowerLabel: { color: '#2f6b4f', fontSize: 13, fontWeight: '700', marginTop: 8 },
   link: { color: '#2f6b4f', fontSize: 14, fontWeight: '700', marginTop: 8 },
   error: { color: '#a3483d', fontSize: 14, lineHeight: 20 },
   errorBox: { marginBottom: 12 },

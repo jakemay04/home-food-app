@@ -1,6 +1,6 @@
 /** Shared contract for the lookup-barcode edge function and the mobile app. */
 
-export type RetailerId = 'kroger' | 'walmart';
+export type RetailerId = 'kroger';
 
 export type PriceMode = 'live' | 'sample' | 'unavailable';
 
@@ -52,7 +52,7 @@ export type LookupResponse = {
   cached: boolean;
   /** Null when every price on this response is live or simply unavailable. */
   notice: string | null;
-  configured: { kroger: boolean; walmart: boolean };
+  configured: { kroger: boolean };
   product: CatalogProduct;
   retailers: RetailerOffer[];
 };
@@ -62,13 +62,6 @@ export type RetailerEnv = {
   krogerClientSecret?: string;
   /** Defaults to https://api.kroger.com/v1 */
   krogerApiBase?: string;
-  walmartConsumerId?: string;
-  walmartPrivateKey?: string;
-  /** Defaults to 1. */
-  walmartKeyVersion?: string;
-  walmartPublisherId?: string;
-  /** Defaults to the Affiliate Product API v2 base. */
-  walmartApiBase?: string;
 };
 
 export type PriceCache = {

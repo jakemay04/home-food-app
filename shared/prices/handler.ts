@@ -17,20 +17,12 @@ function clean(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-/** Reads retailer secrets from the function environment. Never log the return value. */
+/** Reads Kroger secrets from the function environment. Never log the return value. */
 export function retailerEnvFrom(source: EnvSource): RetailerEnv {
-  const privateKey = source.WALMART_PRIVATE_KEY?.includes('-----')
-    ? source.WALMART_PRIVATE_KEY.replace(/\\n/g, '\n')
-    : source.WALMART_PRIVATE_KEY;
   return {
     krogerClientId: clean(source.KROGER_CLIENT_ID),
     krogerClientSecret: clean(source.KROGER_CLIENT_SECRET),
     krogerApiBase: clean(source.KROGER_API_BASE),
-    walmartConsumerId: clean(source.WALMART_CONSUMER_ID),
-    walmartPrivateKey: clean(privateKey),
-    walmartKeyVersion: clean(source.WALMART_KEY_VERSION),
-    walmartPublisherId: clean(source.WALMART_PUBLISHER_ID),
-    walmartApiBase: clean(source.WALMART_API_BASE),
   };
 }
 

@@ -472,7 +472,7 @@ function PantryScreen({ email }: { email: string }) {
         style={styles.input}
         value={zip}
       />
-      <Text style={styles.zipHint}>Kroger uses a nearby store. Walmart prices are online. Saved on this phone.</Text>
+      <Text style={styles.zipHint}>Kroger uses a nearby store in this ZIP. Saved on this phone.</Text>
 
       <FlatList
         contentContainerStyle={styles.listContent}

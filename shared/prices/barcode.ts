@@ -23,18 +23,6 @@ export function gtin13(barcode: string): string {
   return digits.padStart(13, '0');
 }
 
-/**
- * Walmart's UPC lookup expects UPC-A (12 digits) for US products.
- * An EAN-13 with a leading zero is that UPC-A.
- */
-export function walmartUpc(barcode: string): string {
-  const digits = barcodeDigits(barcode);
-  if ((digits.length === 13 || digits.length === 14) && digits.startsWith('0')) {
-    return digits.replace(/^0+/, '').padStart(12, '0');
-  }
-  return digits;
-}
-
 export function normalizeZip(value: string | null | undefined): string | null {
   const digits = (value ?? '').replace(/\D/g, '');
   return digits.length === 5 ? digits : null;

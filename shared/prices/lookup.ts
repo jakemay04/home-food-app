@@ -4,7 +4,6 @@ import { fetchOpenFoodFacts } from './openFoodFacts.ts';
 import { SAMPLE_NOTICE, sampleOffer } from './sample.ts';
 import type { LookupResponse, PriceCache, RetailerEnv, RetailerOffer } from './types.ts';
 import { isLookupResponse } from './validate.ts';
-import { fetchWalmartOffer, walmartCreds, walmartPartlyConfigured } from './walmart.ts';
 
 export { isLookupResponse };
 
@@ -18,11 +17,7 @@ export type LookupDeps = {
 };
 
 function noticeFor(offers: RetailerOffer[]): string | null {
-  const samples = offers.filter((offer) => offer.mode === 'sample');
-  if (samples.length === 0) return null;
-  if (samples.length === offers.length) return SAMPLE_NOTICE;
-  const names = samples.map((offer) => (offer.retailer === 'kroger' ? 'Kroger' : 'Walmart'));
-  return `Sample prices for ${names.join(' and ')}. Those amounts are not live store prices.`;
+  return offers.some((offer) => offer.mode === 'sample') ? SAMPLE_NOTICE : null;
 }
 
 function shouldCache(response: LookupResponse): boolean {
@@ -44,7 +39,7 @@ export async function lookupBarcode(
   const fetchImpl = deps.fetch ?? fetch;
   const now = deps.now?.() ?? new Date();
   const key = cacheKey(barcode, zipCode);
-  const liveConfigured = Boolean(krogerCreds(deps.env) || walmartCreds(deps.env));
+  const liveConfigured = Boolean(krogerCreds(deps.env));
 
   if (deps.cache && liveConfigured) {
     try {
@@ -63,19 +58,14 @@ export async function lookupBarcode(
 
   const krogerPromise: Promise<RetailerOffer> = krogerPartlyConfigured(deps.env) || krogerCreds(deps.env)
     ? fetchKrogerOffer(barcode, zipCode, deps.env, fetchImpl, now.getTime())
-    : Promise.resolve(sampleOffer('kroger', barcode, zipCode));
+    : Promise.resolve(sampleOffer(barcode, zipCode));
 
-  const walmartPromise: Promise<RetailerOffer> = walmartPartlyConfigured(deps.env) || walmartCreds(deps.env)
-    ? fetchWalmartOffer(barcode, deps.env, fetchImpl, now.getTime())
-    : Promise.resolve(sampleOffer('walmart', barcode, zipCode));
-
-  const [product, kroger, walmart] = await Promise.all([
+  const [product, kroger] = await Promise.all([
     fetchOpenFoodFacts(barcode, fetchImpl),
     krogerPromise,
-    walmartPromise,
   ]);
 
-  const retailers = [kroger, walmart];
+  const retailers = [kroger];
   const response: LookupResponse = {
     barcode,
     zipCode,
@@ -84,7 +74,6 @@ export async function lookupBarcode(
     notice: noticeFor(retailers),
     configured: {
       kroger: Boolean(krogerCreds(deps.env)),
-      walmart: Boolean(walmartCreds(deps.env)),
     },
     product,
     retailers,

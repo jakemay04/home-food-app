@@ -48,30 +48,8 @@ export function savingsLabel(offer: RetailerOffer): string | null {
   return offer.mode === 'sample' ? `Sample savings ${saved}` : `Save ${saved}`;
 }
 
-/** Compare two offers only when they are the same kind of data. */
-export function lowerPriceRetailer(offers: RetailerOffer[]): RetailerId | null {
-  const priced = offers.filter((offer) => currentPrice(offer) != null);
-  if (priced.length < 2) return null;
-  const mode = priced[0]?.mode;
-  if (!mode || priced.some((offer) => offer.mode !== mode)) return null;
-  let winner = priced[0];
-  let best = currentPrice(winner);
-  if (best == null) return null;
-  for (const offer of priced.slice(1)) {
-    const price = currentPrice(offer);
-    if (price == null) continue;
-    if (price < best) {
-      winner = offer;
-      best = price;
-    } else if (price === best) {
-      return null;
-    }
-  }
-  return winner?.retailer ?? null;
-}
-
-export function retailerName(retailer: RetailerId): string {
-  return retailer === 'kroger' ? 'Kroger' : 'Walmart';
+export function retailerName(_retailer: RetailerId): string {
+  return 'Kroger';
 }
 
 export function productTitle(product: CatalogProduct): string {
