@@ -11,20 +11,15 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SAMPLE_NOTICE } from '../../../shared/prices/sample';
 import { quantityToInput } from '../pantryItem';
 import { fetchPriceLookup, type PriceLookupState } from '../priceClient';
 import {
-  BUDGET_RULE,
-  CART_LINK_EXPLANATION,
-  CART_LINK_REQUIREMENTS,
   buildSharePayload,
   currentPageBase,
   defaultCartName,
   describeBudget,
   extensionLabel,
   krogerDestination,
-  lowStockThreshold,
   newShareToken,
   parseBudgetAmount,
   parseCartQuantity,
@@ -46,6 +41,7 @@ import {
 } from '../restock';
 import type { PantryItem } from '../types';
 import type { KrogerNotice } from '../krogerClient';
+import { planInventoryUpdate } from '../pantryRestock';
 import { colors, radius, space, type as textType } from '../theme';
 import { AppShell, type AppTab } from './AppChrome';
 import { Icon } from './Icon';
@@ -71,6 +67,8 @@ type SavedCart = {
   id: string;
   name: string;
   boughtAt: string | null;
+  orderedAt: string | null;
+  inventoryAppliedAt: string | null;
   countedTotal: number | null;
   sampleTotal: number | null;
   unpricedCount: number | null;
@@ -92,6 +90,7 @@ type CartController = {
   loading: boolean;
   busy: boolean;
   error: string;
+  orderingReady: boolean;
   saveBudget: (amount: number) => Promise<boolean>;
   createCart: (name: string, lines: DraftLine[]) => Promise<string | null>;
   renameCart: (id: string, name: string) => Promise<boolean>;
@@ -104,6 +103,7 @@ type CartController = {
     snapshot: { countedTotal: number; sampleTotal: number; unpricedCount: number; lines: SnapshotLine[] },
   ) => Promise<boolean>;
   clearBought: (id: string) => Promise<boolean>;
+  markOrdered: (id: string, lines: DraftLine[], pantry: PantryItem[]) => Promise<boolean>;
   createShare: (payload: SharePayload) => Promise<string | null>;
 };
 
@@ -159,14 +159,16 @@ export function RestockCarts({
   krogerNotice = null,
   krogerRefresh = 0,
   priceRefresh = 0,
+  onInventoryApplied,
 }: {
   pantryItems: PantryItem[];
   zip: string;
   krogerNotice?: KrogerNotice;
   krogerRefresh?: number;
   priceRefresh?: number;
+  onInventoryApplied?: () => void;
 }) {
-  const controller = useSupabaseRestock();
+  const controller = useSupabaseRestock(onInventoryApplied);
   return (
     <RestockCartsView
       controller={controller}
@@ -189,8 +191,11 @@ export function RestockPreview({
   const [zip, setZip] = useState('45202');
   const [tab, setTab] = useState<AppTab>('shopping');
   const [priceRefresh, setPriceRefresh] = useState(0);
-  const controller = usePreviewRestock();
-  const restockCount = PREVIEW_ITEMS.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length;
+  const [pantryItems, setPantryItems] = useState(PREVIEW_ITEMS);
+  const controller = usePreviewRestock((lines) => {
+    setPantryItems((current) => applyPreviewInventory(current, lines));
+  });
+  const restockCount = pantryItems.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length;
   return (
     <AppShell
       onChange={setTab}
@@ -236,7 +241,7 @@ export function RestockPreview({
             controller={controller}
             krogerNotice={krogerNotice}
             krogerRefresh={krogerRefresh}
-            pantryItems={PREVIEW_ITEMS}
+            pantryItems={pantryItems}
             priceRefresh={priceRefresh}
             zip={zip}
           />
@@ -312,7 +317,7 @@ function RestockCartsView({
             setRemoved((current) => current.filter((id) => id !== item.id));
             return;
           }
-          if (!cart || cart.boughtAt) return;
+          if (!cart || cartIsClosed(cart)) return;
           const quantity = suggestedRestockQuantity(item.quantity, item.low_stock_at);
           void controller.addLine(cart.id, {
             pantryItemId: item.id,
@@ -326,7 +331,7 @@ function RestockCartsView({
           setFormError('');
           setScreen({ kind: 'list' });
         }}
-        onClearBought={cart ? () => controller.clearBought(cart.id) : undefined}
+        onClearBought={cart?.boughtAt ? () => controller.clearBought(cart.id) : undefined}
         onDelete={cart ? () => controller.deleteCart(cart.id) : undefined}
         onMarkBought={
           cart
@@ -335,7 +340,7 @@ function RestockCartsView({
         }
         onQuantity={(key, value) => setQuantities((current) => ({ ...current, [key]: value }))}
         onQuantityCommit={
-          cart && !cart.boughtAt
+          cart && !cartIsClosed(cart)
             ? (key, value) => {
                 const quantity = parseCartQuantity(value);
                 if (quantity == null) return;
@@ -349,10 +354,10 @@ function RestockCartsView({
             setAdded((current) => current.filter((id) => id !== key));
             return;
           }
-          if (!cart || cart.boughtAt) return;
+          if (!cart || cartIsClosed(cart)) return;
           void controller.removeLine(cart.id, key);
         }}
-        onRename={cart && !cart.boughtAt ? (name) => controller.renameCart(cart.id, name) : undefined}
+        onRename={cart && !cartIsClosed(cart) ? (name) => controller.renameCart(cart.id, name) : undefined}
         onSaveNew={async (name) => {
           const draft = draftLines(lines);
           if (!draft) {
@@ -367,9 +372,16 @@ function RestockCartsView({
           setQuantities({});
           setScreen({ kind: 'cart', id });
         }}
+        onMarkOrdered={
+          cart && !cart.orderedAt
+            ? (lines) => controller.markOrdered(cart.id, lines, pantryItems)
+            : undefined
+        }
         onShare={controller.createShare}
         pantryItems={pantryItems}
-        readOnly={Boolean(cart?.boughtAt)}
+        orderedAt={cart?.orderedAt ?? null}
+        orderingReady={controller.orderingReady}
+        readOnly={Boolean(cart && cartIsClosed(cart))}
         krogerNotice={krogerNotice}
         krogerRefresh={krogerRefresh}
         header={header}
@@ -419,6 +431,7 @@ function RestockCartsView({
       />
       <SavedCartList
         carts={controller.carts}
+        orderingReady={controller.orderingReady}
         onCreate={async (name) => {
           const id = await controller.createCart(name, []);
           if (id) setScreen({ kind: 'cart', id });
@@ -475,9 +488,9 @@ function savedLines(cart: SavedCart, quantities: Record<string, string>): Editor
 function haveLabel(item: PantryItem): string {
   const level = stockLevel(item.quantity, item.low_stock_at);
   const have = quantityToInput(item.quantity);
-  const threshold = quantityToInput(lowStockThreshold(item.low_stock_at));
-  const word = level === 'out' ? 'Out' : 'Low';
-  return `${word} · have ${have} · low at ${threshold}`;
+  if (level === 'out') return 'Out of stock';
+  if (level === 'low') return `${have} left`;
+  return `Have ${have}`;
 }
 
 function draftLines(lines: EditorLine[]): DraftLine[] | null {
@@ -511,19 +524,18 @@ function BudgetEditor({
 }) {
   return (
     <View style={styles.card} testID="budget-card">
-      <Text style={styles.sectionTitle}>Monthly budget</Text>
-      <Text style={styles.hint}>{BUDGET_RULE}</Text>
+      <Text style={styles.fieldLabel}>Monthly budget</Text>
+      <Text style={styles.budgetFigure}>{budget == null ? 'Not set' : `$${budget.toFixed(2)}`}</Text>
       <TextInput
         accessibilityLabel="Monthly grocery budget"
         keyboardType="decimal-pad"
         onChangeText={onChange}
-        placeholder="Dollars this month"
-        placeholderTextColor="#7d857e"
+        placeholder="Dollars"
+        placeholderTextColor={colors.outline}
         style={styles.input}
         value={text}
       />
       <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save budget'} onPress={onSave} />
-      {budget == null ? <Text style={styles.hint}>No monthly budget yet.</Text> : null}
     </View>
   );
 }
@@ -548,90 +560,71 @@ function SuggestionSummary({
   const barcodeKey = barcodeKeyFor(lines);
   const lookups = useQuotes(barcodeKey, zip, 0, priceRefresh);
   const priced = pricedFrom(lines, lookups.values, lookups.ready);
-  const budgetLines = describeBudget({
+  const budgetView = describeBudget({
     monthlyBudget: budget,
     bought: carts.map(budgetCart),
     active: activeFrom(priced.rollup, null),
-  }).lines;
+  });
+
+  if (lines.length === 0) return null;
 
   return (
-    <View style={styles.card}>
-      <Text style={styles.sectionTitle}>Suggested restock</Text>
-      <Text style={styles.hint}>
-        An item is low when its quantity is at or below its low-stock number, and out at 0. A blank number means 1.
-        Suggested amounts bring each item one above that line. Save the cart to keep your changes.
-      </Text>
-      {lines.length > 0 ? (
-        <View style={styles.budgetLines} testID="budget-summary">
-          {budgetLines.map((line) => (
-            <Text key={line} style={styles.hint}>
-              {line}
-            </Text>
-          ))}
-        </View>
-      ) : null}
-      {lines.length === 0 ? (
-        <Text style={styles.hint}>Nothing is low or out. Set a low-stock number on the Pantry tab, or set a quantity to 0.</Text>
-      ) : (
-        lines.map((line) => (
-          <View key={line.key} style={styles.compactRow}>
-            <Text style={styles.itemName}>{line.name}</Text>
-            <Text style={styles.muted}>
-              {line.haveLabel} · buy {line.quantityText || '?'}
-              {line.unit ? ` ${line.unit}` : ''}
-            </Text>
-          </View>
-        ))
-      )}
-      {lines.length > 0 ? <PrimaryButton disabled={false} label="Open suggestion" onPress={onOpen} /> : null}
-      {lines.length > 0 ? (
-        <Pressable accessibilityRole="button" onPress={onReset} style={styles.textButton}>
-          <Text style={styles.textButtonLabel}>Reset suggestion</Text>
-        </Pressable>
-      ) : null}
+    <View style={styles.stapleCard}>
+      <View style={styles.splitText}>
+        <Text style={styles.itemName}>Low pantry staples</Text>
+        <Text style={styles.muted}>
+          {lines.length} {lines.length === 1 ? 'item' : 'items'} to restock
+          {budgetView.remaining != null && budgetView.over ? ' · over budget' : ''}
+        </Text>
+      </View>
+      <Pressable accessibilityRole="button" onPress={onOpen} style={styles.autoFill}>
+        <Icon color={colors.primary} name="auto_awesome" size={18} />
+        <Text style={styles.autoFillLabel}>Auto-fill</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" onPress={onReset} style={styles.textButton}>
+        <Text style={styles.textButtonLabel}>Reset</Text>
+      </Pressable>
+      <View testID="budget-summary" />
     </View>
   );
 }
 
 function SavedCartList({
   carts,
+  orderingReady,
   onOpen,
   onCreate,
 }: {
   carts: SavedCart[];
+  orderingReady: boolean;
   onOpen: (id: string) => void;
   onCreate: (name: string) => void;
 }) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
+  const open = carts.filter((cart) => !cart.orderedAt && !cart.boughtAt);
+  const finished = carts.filter((cart) => cart.orderedAt || cart.boughtAt);
   return (
     <View style={styles.section}>
-      <Text style={styles.sectionTitle}>Saved carts</Text>
-      {carts.length === 0 ? <Text style={styles.hint}>Save a suggestion or start an empty cart and add pantry items.</Text> : null}
-      {carts.map((cart) => (
-        <Pressable
-          accessibilityRole="button"
-          key={cart.id}
-          onPress={() => onOpen(cart.id)}
-          style={styles.cartRow}
-        >
-          <Text style={styles.itemName}>{cart.name}</Text>
-          <Text style={styles.muted}>{cartSummary(cart)}</Text>
-        </Pressable>
+      <Text style={styles.sectionTitle}>In progress</Text>
+      {!orderingReady ? (
+        <Text style={styles.hint}>Cart status needs the latest database update before a cart can be marked ordered.</Text>
+      ) : null}
+      {open.length === 0 ? <Text style={styles.hint}>No carts in progress.</Text> : null}
+      {open.map((cart) => (
+        <CartCard cart={cart} key={cart.id} onOpen={onOpen} />
       ))}
-      <Text style={styles.fieldLabel}>New cart</Text>
       <TextInput
         accessibilityLabel="New cart name"
         onChangeText={setName}
-        placeholder="Cart name"
-        placeholderTextColor="#7d857e"
+        placeholder="New cart name"
+        placeholderTextColor={colors.outline}
         style={styles.input}
         value={name}
       />
       {error ? <Text style={styles.error}>{error}</Text> : null}
-      <PrimaryButton
-        disabled={false}
-        label="Create empty cart"
+      <Pressable
+        accessibilityRole="button"
         onPress={() => {
           const trimmed = name.trim();
           if (!trimmed || trimmed.length > 80) {
@@ -642,9 +635,72 @@ function SavedCartList({
           setName('');
           onCreate(trimmed);
         }}
-      />
+        style={styles.textButton}
+      >
+        <Text style={styles.textButtonLabel}>Create empty cart</Text>
+      </Pressable>
+      {finished.length > 0 ? (
+        <View style={styles.orderedSection}>
+          <Text style={styles.sectionTitle}>Ordered</Text>
+          {finished.map((cart) => (
+            <CartCard cart={cart} key={cart.id} onOpen={onOpen} />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
+}
+
+function CartCard({ cart, onOpen }: { cart: SavedCart; onOpen: (id: string) => void }) {
+  const ordered = Boolean(cart.orderedAt);
+  const bought = Boolean(cart.boughtAt);
+  const status = ordered ? 'Ordered' : bought ? 'Bought' : 'In progress';
+  return (
+    <Pressable accessibilityRole="button" onPress={() => onOpen(cart.id)} style={styles.cartRow}>
+      <View style={styles.splitText}>
+        <Text style={styles.itemName}>{cart.name}</Text>
+        <Text style={styles.muted}>{cartSummary(cart)}</Text>
+      </View>
+      <Text style={[styles.statusPill, ordered || bought ? styles.statusDone : styles.statusOpen]}>{status}</Text>
+    </Pressable>
+  );
+}
+
+function BudgetPill({
+  remaining,
+  liveTotal,
+  sample,
+}: {
+  remaining: number | null;
+  liveTotal: number;
+  sample: boolean;
+}) {
+  if (remaining == null) {
+    return sample ? <Text style={styles.statusPill}>Sample</Text> : null;
+  }
+  const left = remaining - (sample ? 0 : liveTotal);
+  const over = left < 0;
+  return (
+    <Text style={[styles.statusPill, over ? styles.statusOver : styles.statusOpen]}>
+      {over ? `+$${Math.abs(left).toFixed(2)} over` : `$${left.toFixed(2)} left`}
+    </Text>
+  );
+}
+
+function shortBudgetLine(
+  view: { remaining: number | null; over: boolean },
+  liveTotal: number,
+  sample: boolean,
+): string {
+  if (view.remaining == null) return 'No monthly budget yet.';
+  if (sample && liveTotal <= 0) return 'Sample prices are not counted.';
+  const left = view.remaining - liveTotal;
+  if (left < 0) return `Over by $${Math.abs(left).toFixed(2)}.`;
+  return `$${left.toFixed(2)} left after this cart.`;
+}
+
+function cartIsClosed(cart: { boughtAt: string | null; orderedAt: string | null }): boolean {
+  return Boolean(cart.boughtAt || cart.orderedAt);
 }
 
 function cartSummary(cart: SavedCart): string {
@@ -665,6 +721,8 @@ function CartEditor({
   lines,
   initialName,
   boughtAt,
+  orderedAt,
+  orderingReady,
   readOnly,
   canSaveNew,
   canMarkBought,
@@ -685,6 +743,7 @@ function CartEditor({
   onMarkBought,
   onClearBought,
   onDelete,
+  onMarkOrdered,
   onShare,
   krogerNotice,
   krogerRefresh,
@@ -694,6 +753,8 @@ function CartEditor({
   lines: EditorLine[];
   initialName: string;
   boughtAt: string | null;
+  orderedAt: string | null;
+  orderingReady: boolean;
   readOnly: boolean;
   canSaveNew: boolean;
   canMarkBought: boolean;
@@ -716,6 +777,7 @@ function CartEditor({
   ) => Promise<boolean>;
   onClearBought?: () => Promise<boolean>;
   onDelete?: () => Promise<boolean>;
+  onMarkOrdered?: (lines: DraftLine[]) => Promise<boolean>;
   onShare: (payload: SharePayload) => Promise<string | null>;
   krogerNotice: KrogerNotice;
   krogerRefresh: number;
@@ -793,39 +855,68 @@ function CartEditor({
         </Text>
       ) : null}
       <View style={styles.totalCard} testID="cart-total">
-        <Text style={styles.fieldLabel}>Cart total</Text>
-        <Text style={styles.totalValue}>{totalLabel(priced.rollup)}</Text>
+        <View style={styles.split}>
+          <View style={styles.splitText}>
+            <Text style={styles.fieldLabel}>Estimated cart total</Text>
+            <Text style={styles.totalValue}>{totalLabel(priced.rollup)}</Text>
+            <Text style={styles.muted}>
+              {lines.length} {lines.length === 1 ? 'item' : 'items'}
+              {store ? ` · ${store}` : ''}
+            </Text>
+          </View>
+          <BudgetPill liveTotal={priced.rollup.liveTotal} remaining={budgetView.remaining} sample={sample} />
+        </View>
+        {budget != null && budget > 0 ? (
+          <View style={styles.meter}>
+            <View
+              style={[
+                styles.meterFill,
+                {
+                  backgroundColor: budgetView.over ? colors.error : colors.primary,
+                  width: `${Math.min(100, Math.round((priced.rollup.liveTotal / budget) * 100))}%`,
+                },
+              ]}
+            />
+          </View>
+        ) : null}
         {unpricedLabel(priced.rollup.unpricedCount) ? (
           <Text style={styles.muted}>{unpricedLabel(priced.rollup.unpricedCount)}</Text>
         ) : null}
-        {store ? <Text style={styles.muted}>{store}</Text> : null}
-        {zip.trim().length < 5 ? (
-          <Text style={styles.hint}>Add a 5-digit ZIP so Kroger can pick a nearby store.</Text>
-        ) : null}
+        {zip.trim().length < 5 ? <Text style={styles.hint}>Add a ZIP in Settings for a nearby store.</Text> : null}
       </View>
-      {sample ? <Text style={styles.banner}>{SAMPLE_NOTICE}</Text> : null}
-      <View style={styles.budgetLines} testID="budget-tracker">
-        {budgetView.lines.map((line) => (
-          <Text key={line} style={styles.hint}>
-            {line}
-          </Text>
-        ))}
+      {sample ? <Text style={styles.banner}>Sample prices, not live Kroger prices.</Text> : null}
+      <View testID="budget-tracker">
+        <Text style={styles.hint}>{shortBudgetLine(budgetView, priced.rollup.liveTotal, sample)}</Text>
       </View>
       {priced.rollup.pendingCount > 0 ? (
         <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)}>
           <Text style={styles.textButtonLabel}>Prices are still loading</Text>
         </Pressable>
       ) : null}
-      <KrogerCartPanel
-        invalid={priced.invalid}
-        items={priced.rows.map((row) => ({
-          name: row.line.name,
-          barcode: row.line.barcode,
-          quantity: row.quantity,
-        }))}
-        notice={krogerNotice}
-        refreshKey={krogerRefresh}
-      />
+      {!canSaveNew && !orderedAt ? (
+        <KrogerCartPanel
+          invalid={priced.invalid}
+          items={priced.rows.map((row) => ({
+            name: row.line.name,
+            barcode: row.line.barcode,
+            quantity: row.quantity,
+          }))}
+          notice={krogerNotice}
+          onAdded={
+            onMarkOrdered
+              ? async () => {
+                  const draft = draftLines(lines);
+                  if (!draft) return;
+                  const ok = await onMarkOrdered(draft);
+                  if (!ok) throw new Error('The cart was sent, but the pantry was not updated.');
+                }
+              : undefined
+          }
+          refreshKey={krogerRefresh}
+          totalText={totalLabel(priced.rollup)}
+        />
+      ) : null}
+      {orderedAt ? <Text style={styles.hint}>Ordered. These quantities were added to the pantry.</Text> : null}
       {lines.map((line) => {
         const row = priced.rows.find((item) => item.line.key === line.key);
         const quote = row?.quote ?? quoteForLine({ hasBarcode: false, status: 'missing', offer: null });
@@ -864,9 +955,8 @@ function CartEditor({
         </View>
       ) : null}
       <View style={styles.card} testID="cart-link">
-        <Text style={styles.sectionTitle}>Shopping list link</Text>
-        <Text style={styles.hint}>{CART_LINK_EXPLANATION}</Text>
-        <Text style={styles.hint}>{CART_LINK_REQUIREMENTS}</Text>
+        <Text style={styles.itemName}>List link</Text>
+        <Text style={styles.hint}>Does not add items to Kroger.</Text>
         <PrimaryButton disabled={busy || lines.length === 0} label={busy ? 'Working…' : 'Create list link'} onPress={() => void share()} />
         {shareUrl ? (
           <>
@@ -884,12 +974,27 @@ function CartEditor({
       {canSaveNew && onSaveNew ? (
         <PrimaryButton disabled={busy || lines.length === 0} label="Save cart" onPress={() => void onSaveNew(name.trim() || defaultCartName())} />
       ) : null}
+      {onMarkOrdered && !orderedAt && !canSaveNew ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy || lines.length === 0 || !orderingReady}
+          onPress={() => {
+            const draft = draftLines(lines);
+            if (!draft) {
+              setLocalError('Enter a quantity greater than zero for every item.');
+              return;
+            }
+            void onMarkOrdered(draft);
+          }}
+          style={styles.textButton}
+        >
+          <Text style={styles.textButtonLabel}>{orderingReady ? 'Mark ordered' : 'Ordering needs a database update'}</Text>
+        </Pressable>
+      ) : null}
       {canMarkBought && onMarkBought && !readOnly ? (
         confirm === 'buy' ? (
           <View style={styles.card}>
-            <Text style={styles.hint}>
-              This saves today’s live Kroger total toward this month’s budget. Sample prices are not counted. Pantry quantities stay the same.
-            </Text>
+            <Text style={styles.hint}>Counts live prices this month. Sample prices are skipped.</Text>
             <PrimaryButton
               disabled={busy || priced.rollup.pendingCount > 0}
               label="Confirm bought"
@@ -950,27 +1055,38 @@ function CartLine({
   const link = krogerDestination({ productUrl: quote.productUrl, barcode: line.barcode, name: line.name });
   return (
     <View style={styles.itemCard}>
-      <Text style={styles.itemName}>{line.name}</Text>
-      {line.haveLabel ? <Text style={styles.muted}>{line.haveLabel}</Text> : null}
-      {quote.pending ? <ActivityIndicator color="#2f6b4f" style={styles.inlineLoader} /> : null}
-      {details.each ? (
-        <Text style={styles.price}>
-          {details.each}
-          {extension && quantity !== 1 ? ` each · ${extension}` : ''}
-        </Text>
-      ) : quote.pending ? null : (
-        <Text style={styles.muted}>{quote.message ?? 'No price'}</Text>
-      )}
-      {details.regular ? <Text style={styles.was}>{details.regular}</Text> : null}
-      {details.deal ? <Text style={styles.deal}>{details.deal}</Text> : null}
-      {details.savings ? <Text style={styles.savings}>{details.savings}</Text> : null}
-      {readOnly ? (
-        <Text style={styles.muted}>
-          Quantity {line.quantityText}
-          {line.unit ? ` ${line.unit}` : ''}
-        </Text>
-      ) : (
-        <View style={styles.stepRow}>
+      <View style={styles.split}>
+        <View style={styles.splitText}>
+          <Text style={styles.itemName}>{line.name}</Text>
+          {line.haveLabel ? <Text style={styles.muted}>{line.haveLabel}</Text> : null}
+        </View>
+        {readOnly ? null : (
+          <Pressable accessibilityLabel={`Remove ${line.name}`} accessibilityRole="button" onPress={() => onRemove(line.key)}>
+            <Icon color={colors.onSurfaceVariant} name="delete" size={20} />
+          </Pressable>
+        )}
+      </View>
+      {quote.pending ? <ActivityIndicator color={colors.primary} style={styles.inlineLoader} /> : null}
+      <View style={styles.split}>
+        <View style={styles.splitText}>
+          {details.each ? (
+            <Text style={styles.price}>
+              {details.each}
+              {extension && quantity !== 1 ? ` · ${extension}` : ''}
+            </Text>
+          ) : quote.pending ? null : (
+            <Text style={styles.muted}>{quote.message ?? 'No price'}</Text>
+          )}
+          {details.deal ? <Text style={styles.deal}>{details.deal}</Text> : null}
+          {details.savings ? <Text style={styles.savings}>{details.savings}</Text> : null}
+          {details.regular ? <Text style={styles.was}>{details.regular}</Text> : null}
+        </View>
+        {readOnly ? (
+          <Text style={styles.muted}>
+            {line.quantityText}
+            {line.unit ? ` ${line.unit}` : ''}
+          </Text>
+        ) : (
           <View style={styles.stepper}>
             <Pressable
               accessibilityLabel={`Decrease quantity for ${line.name}`}
@@ -1007,11 +1123,8 @@ function CartLine({
               <Icon color={colors.onPrimary} name="add" size={18} />
             </Pressable>
           </View>
-          <Pressable accessibilityLabel={`Remove ${line.name}`} accessibilityRole="button" onPress={() => onRemove(line.key)}>
-            <Text style={styles.removeLabel}>Remove</Text>
-          </Pressable>
-        </View>
-      )}
+        )}
+      </View>
       {quantity == null ? <Text style={styles.error}>Enter a quantity greater than zero.</Text> : null}
       <Pressable accessibilityRole="link" onPress={() => openExternal(link.href)}>
         <Text style={styles.link}>{link.label}</Text>
@@ -1128,9 +1241,10 @@ function openExternal(url: string) {
   void Linking.openURL(url);
 }
 
-function useSupabaseRestock(): CartController {
+function useSupabaseRestock(onInventoryApplied?: () => void): CartController {
   const [carts, setCarts] = useState<SavedCart[]>([]);
   const [budget, setBudget] = useState<number | null>(null);
+  const [orderingReady, setOrderingReady] = useState(true);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -1139,6 +1253,7 @@ function useSupabaseRestock(): CartController {
     const result = await fetchRestock();
     setCarts(result.carts);
     setBudget(result.budget);
+    setOrderingReady(result.orderingReady);
   }, []);
 
   useEffect(() => {
@@ -1148,6 +1263,7 @@ function useSupabaseRestock(): CartController {
         if (cancelled) return;
         setCarts(result.carts);
         setBudget(result.budget);
+        setOrderingReady(result.orderingReady);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load carts.');
@@ -1181,6 +1297,7 @@ function useSupabaseRestock(): CartController {
     loading,
     busy,
     error,
+    orderingReady,
     saveBudget: (amount) =>
       guard(async () => {
         const userId = await requireUserId();
@@ -1270,6 +1387,34 @@ function useSupabaseRestock(): CartController {
         );
         return true;
       }, false),
+    markOrdered: (id, lines, pantry) =>
+      guard(async () => {
+        if (!orderingReady) {
+          throw new Error('Apply the shopping status migration in the Supabase SQL editor, then try again.');
+        }
+        const { data, error: readError } = await supabase
+          .from('restock_carts')
+          .select('ordered_at, inventory_applied_at')
+          .eq('id', id)
+          .maybeSingle();
+        if (readError) throw new Error(friendlyError(readError.message));
+        if (!data) throw new Error('That cart is no longer available.');
+        const already = data.inventory_applied_at != null;
+        if (!already) {
+          await writeInventory(lines, pantry);
+          onInventoryApplied?.();
+        }
+        const now = new Date().toISOString();
+        const { error: updateError } = await supabase
+          .from('restock_carts')
+          .update({
+            ordered_at: data.ordered_at ?? now,
+            inventory_applied_at: data.inventory_applied_at ?? now,
+          })
+          .eq('id', id);
+        if (updateError) throw new Error(friendlyError(updateError.message));
+        return true;
+      }, false),
     clearBought: (id) =>
       guard(async () => {
         const { error: updateError } = await supabase
@@ -1295,7 +1440,7 @@ function useSupabaseRestock(): CartController {
   };
 }
 
-function usePreviewRestock(): CartController {
+function usePreviewRestock(onApply?: (lines: DraftLine[]) => void): CartController {
   const [carts, setCarts] = useState<SavedCart[]>([]);
   const [budget, setBudget] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1320,6 +1465,7 @@ function usePreviewRestock(): CartController {
     loading: false,
     busy,
     error,
+    orderingReady: true,
     saveBudget: async (amount) => guard(() => {
       setBudget(amount);
       return true;
@@ -1332,6 +1478,8 @@ function usePreviewRestock(): CartController {
           id,
           name: cleanName(name),
           boughtAt: null,
+          orderedAt: null,
+          inventoryAppliedAt: null,
           countedTotal: null,
           sampleTotal: null,
           unpricedCount: null,
@@ -1440,6 +1588,26 @@ function usePreviewRestock(): CartController {
         );
         return true;
       }, false),
+    markOrdered: async (id, lines) =>
+      guard(() => {
+        let shouldApply = false;
+        setCarts((current) =>
+          current.map((cart) => {
+            if (cart.id !== id) return cart;
+            if (cart.inventoryAppliedAt) {
+              return { ...cart, orderedAt: cart.orderedAt ?? new Date().toISOString() };
+            }
+            shouldApply = true;
+            return {
+              ...cart,
+              orderedAt: new Date().toISOString(),
+              inventoryAppliedAt: new Date().toISOString(),
+            };
+          }),
+        );
+        if (shouldApply) onApply?.(lines);
+        return true;
+      }, false),
     clearBought: async (id) =>
       guard(() => {
         setCarts((current) =>
@@ -1479,6 +1647,8 @@ type CartRecord = {
   id: string;
   name: string;
   bought_at: string | null;
+  ordered_at?: string | null;
+  inventory_applied_at?: string | null;
   counted_total: number | string | null;
   sample_total: number | string | null;
   unpriced_count: number | string | null;
@@ -1501,22 +1671,86 @@ type CartItemRecord = {
   created_at?: string;
 };
 
-async function fetchRestock(): Promise<{ carts: SavedCart[]; budget: number | null }> {
-  const [cartResult, budgetResult] = await Promise.all([
-    supabase
-      .from('restock_carts')
-      .select(
-        'id, name, bought_at, counted_total, sample_total, unpriced_count, created_at, restock_cart_items(id, pantry_item_id, name, quantity, unit, barcode, unit_price, regular_price, price_mode, deal_label, product_url, created_at)',
-      )
-      .order('created_at', { ascending: false }),
-    supabase.from('grocery_budgets').select('monthly_amount').maybeSingle(),
-  ]);
-  if (cartResult.error) throw new Error(friendlyError(cartResult.error.message));
+const CART_COLUMNS =
+  'id, name, bought_at, ordered_at, inventory_applied_at, counted_total, sample_total, unpriced_count, created_at, restock_cart_items(id, pantry_item_id, name, quantity, unit, barcode, unit_price, regular_price, price_mode, deal_label, product_url, created_at)';
+const CART_COLUMNS_WITHOUT_STATUS =
+  'id, name, bought_at, counted_total, sample_total, unpriced_count, created_at, restock_cart_items(id, pantry_item_id, name, quantity, unit, barcode, unit_price, regular_price, price_mode, deal_label, product_url, created_at)';
+
+async function fetchRestock(): Promise<{ carts: SavedCart[]; budget: number | null; orderingReady: boolean }> {
+  const budgetResult = await supabase.from('grocery_budgets').select('monthly_amount').maybeSingle();
   if (budgetResult.error) throw new Error(friendlyError(budgetResult.error.message));
+  let orderingReady = true;
+  const first = await supabase.from('restock_carts').select(CART_COLUMNS).order('created_at', { ascending: false });
+  let rows = (first.data ?? []) as CartRecord[];
+  if (first.error && /ordered_at|inventory_applied_at|schema cache/i.test(first.error.message)) {
+    orderingReady = false;
+    const second = await supabase.from('restock_carts').select(CART_COLUMNS_WITHOUT_STATUS).order('created_at', { ascending: false });
+    if (second.error) throw new Error(friendlyError(second.error.message));
+    rows = (second.data ?? []) as CartRecord[];
+  } else if (first.error) {
+    throw new Error(friendlyError(first.error.message));
+  }
   return {
-    carts: ((cartResult.data ?? []) as CartRecord[]).map(mapCart),
+    carts: rows.map(mapCart),
     budget: budgetResult.data ? numberOrNull(budgetResult.data.monthly_amount) : null,
+    orderingReady,
   };
+}
+
+async function writeInventory(lines: DraftLine[], pantry: PantryItem[]): Promise<void> {
+  const plan = planInventoryUpdate(
+    lines.map((line) => ({
+      pantryItemId: line.pantryItemId,
+      name: line.name,
+      quantity: line.quantity,
+      unit: line.unit,
+      barcode: line.barcode,
+    })),
+    pantry.map((item) => ({
+      id: item.id,
+      name: item.name,
+      quantity: Number(item.quantity),
+      barcode: item.barcode,
+    })),
+  );
+  for (const update of plan.updates) {
+    const { error } = await supabase.from('pantry_items').update({ quantity: update.quantity }).eq('id', update.id);
+    if (error) throw new Error(friendlyError(error.message));
+  }
+  if (plan.inserts.length === 0) return;
+  const { error } = await supabase.from('pantry_items').insert(
+    plan.inserts.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      unit: item.unit,
+      barcode: item.barcode,
+    })),
+  );
+  if (error) throw new Error(friendlyError(error.message));
+}
+
+function applyPreviewInventory(items: PantryItem[], lines: DraftLine[]): PantryItem[] {
+  const plan = planInventoryUpdate(
+    lines.map((line) => ({
+      pantryItemId: line.pantryItemId,
+      name: line.name,
+      quantity: line.quantity,
+      unit: line.unit,
+      barcode: line.barcode,
+    })),
+    items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      quantity: Number(item.quantity),
+      barcode: item.barcode,
+    })),
+  );
+  const quantities = new Map(plan.updates.map((update) => [update.id, update.quantity]));
+  const next = items.map((item) => (quantities.has(item.id) ? { ...item, quantity: quantities.get(item.id) ?? item.quantity } : item));
+  const created = plan.inserts.map((item, index) =>
+    fixture(`preview-added-${Date.now()}-${index}`, item.name, item.quantity, item.unit ?? '', '', item.barcode, 1),
+  );
+  return [...created, ...next];
 }
 
 function mapCart(row: CartRecord): SavedCart {
@@ -1525,6 +1759,8 @@ function mapCart(row: CartRecord): SavedCart {
     id: row.id,
     name: row.name,
     boughtAt: row.bought_at,
+    orderedAt: row.ordered_at ?? null,
+    inventoryAppliedAt: row.inventory_applied_at ?? null,
     countedTotal: numberOrNull(row.counted_total),
     sampleTotal: numberOrNull(row.sample_total),
     unpricedCount: numberOrNull(row.unpriced_count),
@@ -1575,6 +1811,9 @@ async function requireUserId(): Promise<string> {
 }
 
 function friendlyError(message: string): string {
+  if (/ordered_at|inventory_applied_at/i.test(message)) {
+    return `${message} Apply the shopping status migration in the Supabase SQL editor, then reload.`;
+  }
   if (/restock_|grocery_budget|schema cache|low_stock_at/i.test(message)) {
     return `${message} Apply the restock migration in the Supabase SQL editor, then reload.`;
   }
@@ -1607,6 +1846,66 @@ const styles = StyleSheet.create({
     marginBottom: space.lg,
     padding: space.lg,
   },
+  stapleCard: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.sm,
+    marginBottom: space.lg,
+    padding: space.md,
+  },
+  autoFill: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  autoFillLabel: { ...textType.labelMd, color: colors.primary },
+  split: { alignItems: 'center', flexDirection: 'row', gap: space.sm, justifyContent: 'space-between' },
+  splitText: { flex: 1, minWidth: 0 },
+  budgetFigure: { ...textType.monoMd, color: colors.onSurface },
+  budgetInput: {
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    color: colors.onSurface,
+    fontFamily: textType.monoMd.fontFamily,
+    fontSize: 14,
+    minHeight: 44,
+    textAlign: 'right',
+    width: 96,
+  },
+  statusPill: {
+    ...textType.labelSm,
+    backgroundColor: colors.surfaceContainer,
+    borderRadius: radius.full,
+    color: colors.onSurfaceVariant,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  statusOpen: { backgroundColor: colors.surfaceVariant, color: colors.onSurfaceVariant },
+  statusDone: { backgroundColor: colors.primaryContainer, color: colors.onPrimaryContainer },
+  statusOver: { backgroundColor: colors.errorContainer, color: colors.onErrorContainer },
+  orderedSection: { marginTop: space.lg },
+  meter: {
+    backgroundColor: colors.surfaceContainer,
+    borderRadius: radius.full,
+    height: 8,
+    marginTop: space.sm,
+    overflow: 'hidden',
+  },
+  meterFill: { borderRadius: radius.full, height: 8 },
   section: { marginBottom: space.lg },
   sectionTitle: { ...textType.titleLg, color: colors.onSurface, marginBottom: space.sm },
   hint: { ...textType.bodyMd, color: colors.onSurfaceVariant, marginBottom: space.sm },
@@ -1640,10 +1939,13 @@ const styles = StyleSheet.create({
   error: { ...textType.bodyMd, color: colors.error, marginBottom: space.sm },
   compactRow: { borderTopColor: colors.outlineVariant, borderTopWidth: 1, paddingVertical: space.sm },
   cartRow: {
+    alignItems: 'center',
     backgroundColor: colors.surfaceContainerLowest,
     borderColor: colors.outlineVariant,
     borderRadius: radius.card,
     borderWidth: 1,
+    flexDirection: 'row',
+    gap: space.sm,
     marginBottom: space.sm,
     padding: space.md,
   },
