@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { normalizeBarcode } from '../../../shared/prices/barcode';
+import { normalizeScannedBarcode } from '../../../shared/prices/barcode';
 import { colors, radius, space, type } from '../theme';
 import { BarcodeScannerView } from './BarcodeScannerView';
 import { Icon } from './Icon';
@@ -39,9 +39,9 @@ export function BarcodeScannerModal({
     };
   }, [permission?.granted]);
 
-  function handleScan(data: string) {
+  function handleScan(data: string, format?: string) {
     if (locked.current) return;
-    const digits = normalizeBarcode(data);
+    const digits = normalizeScannedBarcode(data, format);
     if (!digits) return;
     locked.current = true;
     onScanned(digits);

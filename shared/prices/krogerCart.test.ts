@@ -9,6 +9,7 @@ import {
   krogerPackageQuantity,
   krogerUpc,
 } from './krogerCart.ts';
+import { normalizeScannedBarcode } from './barcode.ts';
 import { handleKrogerConnectRequest, memoryKrogerStore, type KrogerAccountStore } from './krogerConnect.ts';
 
 const SECRET = 'client-secret-example';
@@ -152,6 +153,10 @@ describe('Kroger cart quantities and redirects', () => {
     assert.equal(krogerUpc('1111041700'), '0001111041700');
     assert.equal(krogerUpc('011110417008'), '0001111041700');
     assert.equal(krogerUpc('0001111041700'), '0001111041700');
+    assert.equal(krogerUpc(normalizeScannedBarcode('0011110417008', 'ean_13')), '0001111041700');
+    assert.equal(krogerUpc(normalizeScannedBarcode('3017620422003', 'ean_13')), '3017620422003');
+    assert.equal(krogerUpc(normalizeScannedBarcode('0012345000065', 'upc_e')), krogerUpc('01234565'));
+    assert.equal(krogerUpc('0001111012883'), '0001111012883');
     assert.equal(krogerUpc(''), null);
     assert.equal(krogerUpc('abc'), null);
 
@@ -182,6 +187,25 @@ describe('Kroger cart quantities and redirects', () => {
       'This barcode is not a UPC Kroger can take, so it was not sent.',
       'Enter a quantity greater than zero.',
     ]);
+  });
+
+  it('sends a scanned UPC like the typed digits and keeps a stored product id', () => {
+    const scanned = normalizeScannedBarcode('0011110417008', 'ean_13');
+    const prepared = groupForKroger([
+      { name: 'Milk scanned', barcode: scanned, quantity: 1 },
+      { name: 'Milk typed', barcode: '011110417008', quantity: 1 },
+      { name: 'Broccoli', barcode: '0001111012883', quantity: 1 },
+      { name: 'Nutella', barcode: normalizeScannedBarcode('3017620422003', 'ean_13'), quantity: 1 },
+    ]);
+    assert.equal(prepared.skipped.length, 0);
+    assert.deepEqual(
+      prepared.groups.map((group) => [group.upc, group.quantity]),
+      [
+        ['0001111041700', 2],
+        ['0001111012883', 1],
+        ['3017620422003', 1],
+      ],
+    );
   });
 
   it('accepts the deployed site, local web, and this app’s preview hosts', () => {
