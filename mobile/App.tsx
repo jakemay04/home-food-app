@@ -14,38 +14,57 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import type { Session } from '@supabase/supabase-js';
 import type { CatalogProduct, RetailerOffer } from '../shared/prices/types';
+import { AppShell, PhoneFrame, type AppTab } from './src/components/AppChrome';
 import { BarcodeEntry } from './src/components/BarcodeEntry';
 import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
-import { KitchenTabs } from './src/components/KitchenTabs';
+import { Icon } from './src/components/Icon';
 import { PantryItemFields } from './src/components/PantryItemFields';
 import { ItemPrices, PriceCompare, ProductMatch } from './src/components/PriceCompare';
-import { RestockCarts, RestockPreview } from './src/components/RestockCarts';
+import { PREVIEW_ITEMS, RestockCarts, RestockPreview } from './src/components/RestockCarts';
+import { SettingsScreen } from './src/components/SettingsScreen';
 import { SharedRestockList } from './src/components/SharedRestockList';
+import { PrimaryButton, QuietButton, inputStyle, ui } from './src/components/ui';
 import { useKrogerReturn, type KrogerNotice } from './src/krogerClient';
 import { supabase } from './src/lib/supabase';
-import { parsePantryItemInput, quantityToInput, storageLocationLabel, suggestPantryFields } from './src/pantryItem';
+import {
+  STORAGE_LOCATIONS,
+  normalizeStorageLocation,
+  parsePantryItemInput,
+  type PantryItemWrite,
+  quantityToInput,
+  storageLocationLabel,
+  suggestPantryFields,
+} from './src/pantryItem';
+import { normalizeZip, readDefaultLowStock, readZip, writeZip } from './src/preferences';
 import { lowStockThreshold, shareTokenFromHash, stockLevel } from './src/restock';
+import { colors, radius, space, type as textType } from './src/theme';
 import { useBarcodeLookup } from './src/useBarcodeLookup';
+import { useDesignFonts } from './src/useDesignFonts';
 import type { PantryItem } from './src/types';
 
 const previewEnabled = process.env.EXPO_PUBLIC_RESTOCK_PREVIEW === '1';
 
-const ZIP_KEY = 'smart-pantry-zip';
+type PantryFilter = 'all' | 'low' | `loc:${string}`;
+type AddMode = 'scan' | 'manual';
+type ListRow =
+  | { key: string; kind: 'section'; title: string; count: number; alert: boolean }
+  | { key: string; kind: 'item'; item: PantryItem }
+  | { key: string; kind: 'empty'; title: string; body: string };
 
 export default function App() {
+  const [fontsLoaded, fontError] = useDesignFonts();
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const hash = useLocationHash();
   const shareToken = shareTokenFromHash(hash);
   const kroger = useKrogerReturn();
   const krogerNotice: KrogerNotice = kroger.message ? { text: kroger.message, ok: kroger.ok } : null;
+  const fontsReady = fontsLoaded || Boolean(fontError);
 
   useEffect(() => {
-    // Restore the saved session when the app opens and watch for sign-in changes.
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
       setLoading(false);
@@ -58,50 +77,39 @@ export default function App() {
     return () => data.subscription.unsubscribe();
   }, []);
 
-  if (kroger.pending) {
-    return <ActivityIndicator style={styles.centered} color="#2f6b4f" />;
-  }
-
-  if (shareToken) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar style="dark" />
-        <SharedRestockList
-          onClose={() => {
-            if (typeof window !== 'undefined') window.location.hash = previewEnabled ? '#preview-restock' : '';
-          }}
-          token={shareToken}
-        />
-      </SafeAreaView>
+  let screen = <ActivityIndicator color={colors.primary} style={styles.centered} />;
+  if (fontsReady && kroger.pending) {
+    screen = <ActivityIndicator color={colors.primary} style={styles.centered} />;
+  } else if (fontsReady && shareToken) {
+    screen = (
+      <SharedRestockList
+        onClose={() => {
+          if (typeof window !== 'undefined') window.location.hash = previewEnabled ? '#preview-restock' : '';
+        }}
+        token={shareToken}
+      />
     );
-  }
-
-  if (previewEnabled && (hash === '#preview-restock' || kroger.preview)) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar style="dark" />
-        <RestockPreview krogerNotice={krogerNotice} krogerRefresh={kroger.refresh} />
-      </SafeAreaView>
+  } else if (fontsReady && previewEnabled && hash === '#preview-pantry') {
+    screen = <PantryScreen demo email="" krogerNotice={null} krogerRefresh={0} startOnShopping={false} />;
+  } else if (fontsReady && previewEnabled && (hash === '#preview-restock' || kroger.preview)) {
+    screen = <RestockPreview krogerNotice={krogerNotice} krogerRefresh={kroger.refresh} />;
+  } else if (fontsReady && !loading) {
+    screen = session ? (
+      <PantryScreen
+        email={session.user.email ?? ''}
+        krogerNotice={krogerNotice}
+        krogerRefresh={kroger.refresh}
+        startOnShopping={kroger.ok}
+      />
+    ) : (
+      <AuthScreen />
     );
-  }
-
-  if (loading) {
-    return <ActivityIndicator style={styles.centered} color="#2f6b4f" />;
   }
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      {session ? (
-        <PantryScreen
-          email={session.user.email ?? ''}
-          krogerNotice={krogerNotice}
-          krogerRefresh={kroger.refresh}
-          startOnCarts={kroger.ok}
-        />
-      ) : (
-        <AuthScreen />
-      )}
+      <PhoneFrame>{screen}</PhoneFrame>
     </SafeAreaView>
   );
 }
@@ -133,44 +141,45 @@ function AuthScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={styles.authContainer}
-    >
-      <View style={styles.brandBlock}>
-        <Text style={styles.eyebrow}>HOME FOOD, MADE SIMPLE</Text>
-        <Text style={styles.title}>Smart Pantry</Text>
-        <Text style={styles.subtitle}>Keep track of what you have and what you need.</Text>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.auth}>
+      <View style={styles.authBrand}>
+        <View style={styles.authMark}>
+          <Icon color={colors.onPrimary} name="kitchen" size={26} />
+        </View>
+        <Text style={styles.authTitle}>PantryPulse</Text>
+        <Text style={styles.authSubtitle}>Keep track of what you have and what you need.</Text>
       </View>
-
-      <Text style={styles.sectionTitle}>{isSigningUp ? 'Create your account' : 'Welcome back'}</Text>
-      <TextInput
-        autoCapitalize="none"
-        keyboardType="email-address"
-        onChangeText={setEmail}
-        placeholder="Email address"
-        placeholderTextColor="#7d857e"
-        style={styles.input}
-        value={email}
+      <View style={ui.card}>
+        <Text style={styles.sheetTitle}>{isSigningUp ? 'Create your account' : 'Welcome back'}</Text>
+        <Text style={ui.fieldLabel}>Email</Text>
+        <TextInput
+          autoCapitalize="none"
+          keyboardType="email-address"
+          onChangeText={setEmail}
+          placeholder="Email address"
+          placeholderTextColor={colors.outline}
+          style={ui.input}
+          value={email}
+        />
+        <Text style={ui.fieldLabel}>Password</Text>
+        <TextInput
+          onChangeText={setPassword}
+          placeholder="Password"
+          placeholderTextColor={colors.outline}
+          secureTextEntry
+          style={ui.input}
+          value={password}
+        />
+        <PrimaryButton
+          disabled={busy}
+          label={busy ? 'Please wait…' : isSigningUp ? 'Create account' : 'Sign in'}
+          onPress={submit}
+        />
+      </View>
+      <QuietButton
+        label={isSigningUp ? 'Already have an account? Sign in' : 'New here? Create an account'}
+        onPress={() => setIsSigningUp(!isSigningUp)}
       />
-      <TextInput
-        onChangeText={setPassword}
-        placeholder="Password"
-        placeholderTextColor="#7d857e"
-        secureTextEntry
-        style={styles.input}
-        value={password}
-      />
-      <PrimaryButton
-        disabled={busy}
-        label={busy ? 'Please wait…' : isSigningUp ? 'Create account' : 'Sign in'}
-        onPress={submit}
-      />
-      <Pressable onPress={() => setIsSigningUp(!isSigningUp)} style={styles.textButton}>
-        <Text style={styles.textButtonLabel}>
-          {isSigningUp ? 'Already have an account? Sign in' : 'New here? Create an account'}
-        </Text>
-      </Pressable>
     </KeyboardAvoidingView>
   );
 }
@@ -178,6 +187,7 @@ function AuthScreen() {
 function EditItemModal({
   item,
   zip,
+  demo = false,
   onOpenScanner,
   onClose,
   onSaved,
@@ -185,9 +195,10 @@ function EditItemModal({
 }: {
   item: PantryItem;
   zip: string;
+  demo?: boolean;
   onOpenScanner: (apply: (barcode: string) => void) => void;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (value?: PantryItemWrite) => void;
   onRefresh: () => void;
 }) {
   const [name, setName] = useState(item.name);
@@ -210,13 +221,12 @@ function EditItemModal({
     }
 
     setFormError('');
+    if (demo) {
+      onSaved(parsed.value);
+      return;
+    }
     setBusy(true);
-    const { data, error } = await supabase
-      .from('pantry_items')
-      .update(parsed.value)
-      .eq('id', item.id)
-      .select()
-      .maybeSingle();
+    const { data, error } = await supabase.from('pantry_items').update(parsed.value).eq('id', item.id).select().maybeSingle();
     setBusy(false);
 
     if (error) {
@@ -237,18 +247,28 @@ function EditItemModal({
   }
 
   return (
-    <Modal animationType="fade" onRequestClose={busy ? () => undefined : onClose} transparent visible>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.modalBackdrop}
-      >
-        <ScrollView
-          contentContainerStyle={styles.modalScroll}
-          keyboardShouldPersistTaps="handled"
-          style={styles.modalScroller}
-        >
-          <View style={styles.editorCard}>
-            <Text style={styles.sectionTitle}>Edit {item.name}</Text>
+    <Modal animationType="slide" onRequestClose={busy ? () => undefined : onClose} transparent visible>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.sheetBackdrop}>
+        <View style={styles.sheet}>
+          <View style={styles.sheetHandle} />
+          <View style={styles.sheetHeader}>
+            <View style={styles.sheetTitles}>
+              <Text style={styles.sheetTitle}>Edit item</Text>
+              <Text numberOfLines={1} style={styles.sheetSubtitle}>
+                {item.name}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityLabel="Close"
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={onClose}
+              style={styles.iconButton}
+            >
+              <Icon color={colors.onSurface} name="close" size={20} />
+            </Pressable>
+          </View>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetScroll}>
             <BarcodeEntry
               lookingUp={state.status === 'loading'}
               onChangeText={setBarcode}
@@ -266,33 +286,26 @@ function EditItemModal({
             <PantryItemFields
               expiresOn={expiresOn}
               location={location}
+              lowStockAt={lowStockAt}
               name={name}
               onExpiresOnChange={setExpiresOn}
               onLocationChange={setLocation}
+              onLowStockAtChange={setLowStockAt}
               onNameChange={setName}
-                onLowStockAtChange={setLowStockAt}
-                onQuantityChange={setQuantity}
-                onUnitChange={setUnit}
-                quantity={quantity}
-                lowStockAt={lowStockAt}
-                unit={unit}
-              />
-              {formError ? (
-                <Text accessibilityRole="alert" style={styles.formError}>
-                  {formError}
-                </Text>
-              ) : null}
-              <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save changes'} onPress={save} />
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={onClose}
-              style={[styles.textButton, busy && styles.disabled]}
-            >
-              <Text style={styles.textButtonLabel}>Cancel</Text>
-            </Pressable>
-          </View>
-        </ScrollView>
+              onQuantityChange={setQuantity}
+              onUnitChange={setUnit}
+              quantity={quantity}
+              unit={unit}
+            />
+            {formError ? (
+              <Text accessibilityRole="alert" style={ui.error}>
+                {formError}
+              </Text>
+            ) : null}
+            <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save changes'} onPress={save} />
+            <QuietButton disabled={busy} label="Cancel" onPress={onClose} />
+          </ScrollView>
+        </View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -300,14 +313,17 @@ function EditItemModal({
 
 function PantryScreen({
   email,
-  startOnCarts,
+  startOnShopping,
   krogerNotice,
   krogerRefresh,
+  demo = false,
 }: {
   email: string;
-  startOnCarts: boolean;
+  startOnShopping: boolean;
   krogerNotice: KrogerNotice;
   krogerRefresh: number;
+  /** Sample items already used by the restock preview. Nothing is saved. */
+  demo?: boolean;
 }) {
   const [items, setItems] = useState<PantryItem[]>([]);
   const [editingItem, setEditingItem] = useState<PantryItem | null>(null);
@@ -318,11 +334,18 @@ function PantryScreen({
   const [expiresOn, setExpiresOn] = useState('');
   const [barcode, setBarcode] = useState('');
   const [lowStockAt, setLowStockAt] = useState('1');
-  const [tab, setTab] = useState<'pantry' | 'carts'>(startOnCarts ? 'carts' : 'pantry');
+  const [defaultLowStock, setDefaultLowStock] = useState('1');
+  const [tab, setTab] = useState<AppTab>(startOnShopping ? 'shopping' : 'pantry');
   const [zip, setZip] = useState('');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addMode, setAddMode] = useState<AddMode>('scan');
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<PantryFilter>('all');
+  const [priceRefresh, setPriceRefresh] = useState(0);
+  const [syncing, setSyncing] = useState(false);
   const scanApply = useRef<(code: string) => void>(() => undefined);
   const nameDirty = useRef(false);
   const filledFor = useRef('');
@@ -366,33 +389,30 @@ function PantryScreen({
   }
 
   function updateZip(value: string) {
-    const next = value.replace(/\D/g, '').slice(0, 5);
+    const next = normalizeZip(value);
     setZip(next);
-    AsyncStorage.setItem(ZIP_KEY, next).catch(() => undefined);
+    void writeZip(next);
   }
 
   async function loadItems() {
-    const { data, error } = await supabase
-      .from('pantry_items')
-      .select('*')
-      .order('created_at', { ascending: false });
-
+    const { data, error } = await supabase.from('pantry_items').select('*').order('created_at', { ascending: false });
     if (error) {
       Alert.alert('Could not load pantry', error.message);
       return;
     }
-
     setItems(data ?? []);
   }
 
   useEffect(() => {
-    loadItems();
-    AsyncStorage.getItem(ZIP_KEY)
-      .then((saved) => {
-        if (saved && /^\d{5}$/.test(saved)) setZip(saved);
-      })
-      .catch(() => undefined);
-  }, []);
+    void readDefaultLowStock().then(setDefaultLowStock);
+    if (demo) {
+      setItems(PREVIEW_ITEMS.map((item) => ({ ...item })));
+      setZip('45202');
+      return;
+    }
+    void loadItems();
+    void readZip().then(setZip);
+  }, [demo]);
 
   function resetForm() {
     nameDirty.current = false;
@@ -404,7 +424,14 @@ function PantryScreen({
     setLocation('');
     setExpiresOn('');
     setBarcode('');
-    setLowStockAt('1');
+    setLowStockAt(defaultLowStock);
+    setFormError('');
+  }
+
+  function openAdd(mode: AddMode) {
+    resetForm();
+    setAddMode(mode);
+    setAddOpen(true);
   }
 
   async function addItem() {
@@ -416,6 +443,20 @@ function PantryScreen({
     }
 
     setFormError('');
+    if (demo) {
+      setItems((current) => [
+        {
+          id: `preview-${Date.now()}`,
+          user_id: 'preview',
+          created_at: new Date().toISOString(),
+          ...parsed.value,
+        },
+        ...current,
+      ]);
+      resetForm();
+      setAddOpen(false);
+      return;
+    }
     setBusy(true);
     const { error } = await supabase.from('pantry_items').insert(parsed.value);
     setBusy(false);
@@ -427,10 +468,15 @@ function PantryScreen({
     }
 
     resetForm();
-    loadItems();
+    setAddOpen(false);
+    void loadItems();
   }
 
   async function removeItem(item: PantryItem) {
+    if (demo) {
+      setItems((current) => current.filter((savedItem) => savedItem.id !== item.id));
+      return;
+    }
     const { error } = await supabase.from('pantry_items').delete().eq('id', item.id);
     if (error) {
       Alert.alert('Could not remove item', error.message);
@@ -439,191 +485,493 @@ function PantryScreen({
     setItems((current) => current.filter((savedItem) => savedItem.id !== item.id));
   }
 
+  async function adjustQuantity(id: string, delta: number) {
+    let nextQuantity: number | null = null;
+    setItems((rows) =>
+      rows.map((row) => {
+        if (row.id !== id) return row;
+        const current = Number(row.quantity);
+        const next = Math.round((current + delta) * 100) / 100;
+        if (!Number.isFinite(next) || next < 0 || next === current) return row;
+        nextQuantity = next;
+        return { ...row, quantity: next };
+      }),
+    );
+    if (nextQuantity == null || demo) return;
+    const { error } = await supabase.from('pantry_items').update({ quantity: nextQuantity }).eq('id', id);
+    if (error) {
+      Alert.alert('Could not update quantity', error.message);
+      void loadItems();
+    }
+  }
+
+  async function syncPrices() {
+    setSyncing(true);
+    await loadItems();
+    setPriceRefresh((value) => value + 1);
+    setSyncing(false);
+  }
+
+  const restockCount = items.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length;
+  const query = search.trim().toLowerCase();
+  const knownLocations = new Set<string>(STORAGE_LOCATIONS.map((item) => item.value));
+  const extraLocations = [
+    ...new Set(
+      items
+        .map((item) => normalizeStorageLocation(item.location ?? ''))
+        .filter((locationValue) => locationValue && !knownLocations.has(locationValue)),
+    ),
+  ];
+  const filtered = items.filter((item) => {
+    const haystack = `${item.name} ${item.barcode ?? ''}`.toLowerCase();
+    if (query && !haystack.includes(query)) return false;
+    if (filter === 'low') return stockLevel(item.quantity, item.low_stock_at) !== 'ok';
+    if (filter.startsWith('loc:')) return normalizeStorageLocation(item.location ?? '') === filter.slice(4);
+    return true;
+  });
+  const needs = filtered.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok');
+  const stocked = filtered.filter((item) => stockLevel(item.quantity, item.low_stock_at) === 'ok');
+  const rows: ListRow[] = [];
+  if (filtered.length === 0) {
+    rows.push({
+      key: 'empty',
+      kind: 'empty',
+      title: items.length === 0 ? 'Your pantry is empty' : 'No matching items',
+      body:
+        items.length === 0
+          ? 'Scan a barcode or add your first item.'
+          : 'Try another search, or scan a barcode to add one.',
+    });
+  } else {
+    if (needs.length > 0) {
+      rows.push({ key: 'needs', kind: 'section', title: 'Needs restock', count: needs.length, alert: true });
+      needs.forEach((item) => rows.push({ key: item.id, kind: 'item', item }));
+    }
+    if (stocked.length > 0) {
+      rows.push({ key: 'stocked', kind: 'section', title: 'Well stocked', count: stocked.length, alert: false });
+      stocked.forEach((item) => rows.push({ key: item.id, kind: 'item', item }));
+    }
+  }
+
+  const barcodeBlock = (
+    <>
+      <BarcodeEntry
+        lookingUp={priceState.status === 'loading'}
+        onChangeText={setBarcode}
+        onLookup={() => lookupCode(barcode)}
+        onScan={() =>
+          openScanner((code) => {
+            nameDirty.current = false;
+            setBarcode(code);
+            lookupCode(code);
+            setAddMode('scan');
+          })
+        }
+        value={barcode}
+      />
+      <ProductMatch product={product} />
+      <PriceCompare onRetry={() => lookupCode(barcode)} state={priceState} />
+    </>
+  );
+
+  const fields = (
+    <PantryItemFields
+      expiresOn={expiresOn}
+      location={location}
+      lowStockAt={lowStockAt}
+      name={name}
+      onExpiresOnChange={setExpiresOn}
+      onLocationChange={setLocation}
+      onLowStockAtChange={setLowStockAt}
+      onNameChange={(value) => {
+        nameDirty.current = true;
+        setName(value);
+      }}
+      onQuantityChange={setQuantity}
+      onUnitChange={setUnit}
+      quantity={quantity}
+      unit={unit}
+    />
+  );
+
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={styles.page}
+    <AppShell
+      fab={
+        tab === 'pantry' && !addOpen ? (
+          <Pressable
+            accessibilityLabel="Scan item"
+            accessibilityRole="button"
+            onPress={() => openAdd('scan')}
+            style={({ pressed }) => [styles.fab, pressed && ui.pressed]}
+          >
+            <Icon color={colors.onPrimary} name="barcode_scanner" size={22} />
+            <Text style={styles.fabLabel}>Scan item</Text>
+          </Pressable>
+        ) : null
+      }
+      onChange={(next) => {
+        setTab(next);
+        if (next === 'shopping') void loadItems();
+      }}
+      onSync={() => void syncPrices()}
+      restockCount={restockCount}
+      subtitle={/^\d{5}$/.test(zip) ? `Kroger · ZIP ${zip}` : 'Add a ZIP for live prices'}
+      syncing={syncing}
+      tab={tab}
     >
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.eyebrow}>YOUR KITCHEN</Text>
-          <Text style={styles.title}>My Pantry</Text>
-        </View>
-        <Pressable onPress={() => supabase.auth.signOut()}>
-          <Text style={styles.textButtonLabel}>Sign out</Text>
-        </Pressable>
-      </View>
-      <Text style={styles.accountLabel}>{email}</Text>
-      <Text style={styles.zipLabel}>Prices near</Text>
-      <TextInput
-        keyboardType="number-pad"
-        maxLength={5}
-        onChangeText={updateZip}
-        placeholder="ZIP code for Kroger"
-        placeholderTextColor="#7d857e"
-        style={styles.input}
-        value={zip}
-      />
-      <Text style={styles.zipHint}>Kroger uses a nearby store in this ZIP. Saved on this phone.</Text>
-      <KitchenTabs
-        onChange={(next) => {
-          setTab(next);
-          if (next === 'carts') void loadItems();
-        }}
-        restockCount={items.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length}
-        tab={tab}
-      />
-      {krogerNotice ? (
-        <Text accessibilityRole="alert" style={krogerNotice.ok ? styles.zipHint : styles.formError}>
+      {tab !== 'shopping' && krogerNotice ? (
+        <Text accessibilityRole="alert" style={krogerNotice.ok ? styles.noticeOk : styles.noticeBad}>
           {krogerNotice.text}
         </Text>
       ) : null}
-      {tab === 'carts' ? (
+      {tab === 'shopping' && demo ? (
+        <Text style={styles.demoShopping}>
+          Sample carts, prices, and the Kroger controls are on the restock preview. This screen keeps the sample pantry list.
+        </Text>
+      ) : null}
+      {tab === 'shopping' && !demo ? (
         <RestockCarts
           krogerNotice={krogerNotice}
-          krogerRefresh={krogerRefresh}
+          krogerRefresh={krogerRefresh + priceRefresh}
           pantryItems={items}
+          priceRefresh={priceRefresh}
+          zip={zip}
+        />
+      ) : null}
+      {tab === 'settings' ? (
+        <SettingsScreen
+          defaultLowStock={defaultLowStock}
+          email={email}
+          krogerNotice={krogerNotice}
+          onDefaultLowStockChange={setDefaultLowStock}
+          onOpenShopping={() => setTab('shopping')}
+          onSignOut={() => {
+            if (!demo) void supabase.auth.signOut();
+          }}
+          onZipChange={updateZip}
+          refreshKey={krogerRefresh + priceRefresh}
           zip={zip}
         />
       ) : null}
       {tab === 'pantry' ? (
-      <>
-      <FlatList
-        contentContainerStyle={styles.listContent}
-        data={items}
-        style={styles.list}
-        keyboardShouldPersistTaps="handled"
-        keyExtractor={(item) => item.id}
-        ListEmptyComponent={
-          <Text style={styles.emptyText}>Your pantry is empty. Scan a barcode or add your first item above.</Text>
-        }
-        ListHeaderComponent={
-          <View>
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Add an item</Text>
-              <BarcodeEntry
-                lookingUp={priceState.status === 'loading'}
-                onChangeText={setBarcode}
-                onLookup={() => lookupCode(barcode)}
-                onScan={() =>
-                  openScanner((code) => {
-                    nameDirty.current = false;
-                    setBarcode(code);
-                    lookupCode(code);
-                  })
-                }
-                value={barcode}
-              />
-              <ProductMatch product={product} />
-              <PriceCompare onRetry={() => lookupCode(barcode)} state={priceState} />
-              <PantryItemFields
-                expiresOn={expiresOn}
-                location={location}
-                name={name}
-                onExpiresOnChange={setExpiresOn}
-                onLocationChange={setLocation}
-                onNameChange={(value) => {
-                  nameDirty.current = true;
-                  setName(value);
-                }}
-                onLowStockAtChange={setLowStockAt}
-                onQuantityChange={setQuantity}
-                onUnitChange={setUnit}
-                lowStockAt={lowStockAt}
-                quantity={quantity}
-                unit={unit}
-              />
-              {formError ? (
-                <Text accessibilityRole="alert" style={styles.formError}>
-                  {formError}
+        <FlatList
+          contentContainerStyle={styles.listContent}
+          data={rows}
+          keyboardShouldPersistTaps="handled"
+          keyExtractor={(row) => row.key}
+          ListHeaderComponent={
+            <View style={styles.listHeader}>
+              {demo ? (
+                <Text style={styles.demoNote}>
+                  Sample preview, not your pantry. These items are the same fixtures as the cart preview. Nothing is saved.
                 </Text>
               ) : null}
-              <PrimaryButton disabled={busy} label={busy ? 'Adding…' : 'Add to pantry'} onPress={addItem} />
-            </View>
-            <Text style={styles.sectionTitle}>Pantry items</Text>
-          </View>
-        }
-        renderItem={({ item }) => (
-          <View style={styles.itemRow}>
-            <View style={styles.itemTop}>
-              <Pressable
-                accessibilityLabel={`Edit ${item.name}`}
-                accessibilityRole="button"
-                onPress={() => setEditingItem(item)}
-                style={styles.itemBody}
-              >
-                <View style={styles.nameRow}>
-                  <Text style={styles.itemName}>{item.name}</Text>
-                  {stockLevel(item.quantity, item.low_stock_at) === 'out' ? <Text style={styles.outBadge}>Out</Text> : null}
-                  {stockLevel(item.quantity, item.low_stock_at) === 'low' ? <Text style={styles.lowBadge}>Low</Text> : null}
+              <View style={ui.card}>
+                <View style={styles.heroTop}>
+                  <View>
+                    <Text style={styles.kicker}>My kitchen stock</Text>
+                    <View style={styles.heroCount}>
+                      <Text style={styles.heroNumber}>{items.length}</Text>
+                      <Text style={styles.heroCaption}>tracked staples</Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setFilter((current) => (current === 'low' ? 'all' : 'low'))}
+                    style={[styles.lowChip, restockCount === 0 && styles.lowChipOk]}
+                  >
+                    <Icon
+                      color={restockCount === 0 ? colors.onSurfaceVariant : colors.onErrorContainer}
+                      name={restockCount === 0 ? 'check_circle' : 'warning'}
+                      size={16}
+                    />
+                    <Text style={[styles.lowChipLabel, restockCount === 0 && styles.lowChipLabelOk]}>
+                      {restockCount} low stock
+                    </Text>
+                  </Pressable>
                 </View>
-                <Text style={styles.itemAmount}>
-                  {item.unit ? `${item.quantity} ${item.unit}` : item.quantity}
-                </Text>
-                {stockLevel(item.quantity, item.low_stock_at) !== 'ok' ? (
-                  <Text style={styles.itemAmount}>
-                    {stockLevel(item.quantity, item.low_stock_at) === 'out' ? 'Out of stock' : 'Running low'} · restock at{' '}
-                    {quantityToInput(lowStockThreshold(item.low_stock_at))} or below
+                <View style={styles.heroFoot}>
+                  <View>
+                    <Text style={styles.kicker}>Needs restock</Text>
+                    <Text style={styles.heroRestock}>{restockCount === 1 ? '1 item' : `${restockCount} items`}</Text>
+                  </View>
+                  <Pressable accessibilityRole="button" onPress={() => openAdd('manual')}>
+                    <Text style={styles.manualLink}>+ Add manually</Text>
+                  </Pressable>
+                </View>
+              </View>
+              <View style={styles.searchWrap}>
+                <View pointerEvents="none" style={styles.searchIcon}>
+                  <Icon color={colors.onSurfaceVariant} name="search" size={20} />
+                </View>
+                <TextInput
+                  accessibilityLabel="Search pantry items"
+                  autoCapitalize="none"
+                  onChangeText={setSearch}
+                  placeholder="Search pantry items or UPC"
+                  placeholderTextColor={colors.outline}
+                  style={styles.searchInput}
+                  value={search}
+                />
+              </View>
+              <ScrollView
+                accessibilityLabel="Pantry filters"
+                contentContainerStyle={styles.filters}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+              >
+                <FilterChip label="All items" onPress={() => setFilter('all')} selected={filter === 'all'} />
+                <FilterChip label="Low stock" onPress={() => setFilter('low')} selected={filter === 'low'} />
+                {STORAGE_LOCATIONS.map((place) => (
+                  <FilterChip
+                    key={place.value}
+                    label={place.label}
+                    onPress={() => setFilter(`loc:${place.value}`)}
+                    selected={filter === `loc:${place.value}`}
+                  />
+                ))}
+                {extraLocations.map((place) => (
+                  <FilterChip
+                    key={place}
+                    label={storageLocationLabel(place)}
+                    onPress={() => setFilter(`loc:${place}`)}
+                    selected={filter === `loc:${place}`}
+                  />
+                ))}
+              </ScrollView>
+            </View>
+          }
+          renderItem={({ item: row }) => {
+            if (row.kind === 'section') {
+              return (
+                <View style={styles.sectionRow}>
+                  <Text style={styles.sectionTitle}>{row.title}</Text>
+                  <Text style={row.alert ? styles.sectionCountAlert : styles.sectionCount}>
+                    {row.count} {row.count === 1 ? 'item' : 'items'}
                   </Text>
-                ) : null}
-                {item.location ? (
-                  <Text style={styles.itemAmount}>Stored in {storageLocationLabel(item.location)}</Text>
-                ) : null}
-                {item.expires_on ? <Text style={styles.itemAmount}>Expires {item.expires_on}</Text> : null}
-              </Pressable>
-              <View style={styles.itemActions}>
+                </View>
+              );
+            }
+            if (row.kind === 'empty') {
+              return (
+                <View style={styles.emptyCard}>
+                  <Icon color={colors.onSurfaceVariant} name="inventory_2" size={28} />
+                  <Text style={styles.emptyTitle}>{row.title}</Text>
+                  <Text style={styles.emptyBody}>{row.body}</Text>
+                </View>
+              );
+            }
+            return (
+              <PantryCard
+                item={row.item}
+                onAdjust={adjustQuantity}
+                onEdit={() => setEditingItem(row.item)}
+                onRemove={() => void removeItem(row.item)}
+                priceRefresh={priceRefresh}
+                zip={zip}
+              />
+            );
+          }}
+          style={styles.list}
+        />
+      ) : null}
+      {addOpen ? (
+        <Modal animationType="slide" onRequestClose={busy ? () => undefined : () => setAddOpen(false)} transparent visible>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.sheetBackdrop}>
+            <View style={styles.sheet}>
+              <View style={styles.sheetHandle} />
+              <View style={styles.sheetHeader}>
+                <View style={styles.sheetTitles}>
+                  <Text style={styles.sheetTitle}>Add to pantry</Text>
+                  <Text style={styles.sheetSubtitle}>Scan a barcode or enter item details.</Text>
+                </View>
                 <Pressable
-                  accessibilityLabel={`Edit ${item.name}`}
+                  accessibilityLabel="Close"
                   accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={() => setEditingItem(item)}
+                  disabled={busy}
+                  onPress={() => setAddOpen(false)}
+                  style={styles.iconButton}
                 >
-                  <Text style={styles.editLabel}>Edit</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityLabel={`Remove ${item.name}`}
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={() => removeItem(item)}
-                >
-                  <Text style={styles.removeLabel}>Remove</Text>
+                  <Icon color={colors.onSurface} name="close" size={20} />
                 </Pressable>
               </View>
+              <View accessibilityRole="tablist" style={styles.segment}>
+                <Pressable
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: addMode === 'scan' }}
+                  onPress={() => setAddMode('scan')}
+                  style={[styles.segmentTab, addMode === 'scan' && styles.segmentOn]}
+                >
+                  <Icon color={addMode === 'scan' ? colors.onPrimary : colors.onSurfaceVariant} name="barcode_scanner" size={18} />
+                  <Text style={addMode === 'scan' ? styles.segmentOnLabel : styles.segmentLabel}>Scan barcode</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: addMode === 'manual' }}
+                  onPress={() => setAddMode('manual')}
+                  style={[styles.segmentTab, addMode === 'manual' && styles.segmentOn]}
+                >
+                  <Icon color={addMode === 'manual' ? colors.onPrimary : colors.onSurfaceVariant} name="edit_note" size={18} />
+                  <Text style={addMode === 'manual' ? styles.segmentOnLabel : styles.segmentLabel}>Add manually</Text>
+                </Pressable>
+              </View>
+              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetScroll}>
+                {addMode === 'scan' ? barcodeBlock : null}
+                {fields}
+                {addMode === 'manual' ? (
+                  <View>
+                    <Text style={ui.fieldLabel}>Barcode (optional)</Text>
+                    {barcodeBlock}
+                  </View>
+                ) : null}
+                {formError ? (
+                  <Text accessibilityRole="alert" style={ui.error}>
+                    {formError}
+                  </Text>
+                ) : null}
+                <PrimaryButton disabled={busy} label={busy ? 'Adding…' : 'Add to pantry'} onPress={() => void addItem()} />
+                <QuietButton disabled={busy} label="Cancel" onPress={() => setAddOpen(false)} />
+              </ScrollView>
             </View>
-            {item.barcode ? <ItemPrices barcode={item.barcode} zip={zip} /> : null}
-          </View>
-        )}
-      />
+          </KeyboardAvoidingView>
+        </Modal>
+      ) : null}
       {editingItem ? (
         <EditItemModal
+          demo={demo}
           item={editingItem}
           key={editingItem.id}
           onClose={() => setEditingItem(null)}
           onOpenScanner={openScanner}
-          onRefresh={loadItems}
-          onSaved={() => {
+          onRefresh={demo ? () => undefined : loadItems}
+          onSaved={(value) => {
+            if (demo && value) {
+              setItems((current) => current.map((row) => (row.id === editingItem.id ? { ...row, ...value } : row)));
+            }
             setEditingItem(null);
-            loadItems();
+            if (!demo) void loadItems();
           }}
           zip={zip}
         />
       ) : null}
       {scannerOpen ? (
-        <BarcodeScannerModal
-          onClose={() => setScannerOpen(false)}
-          onScanned={(code) => scanApply.current(code)}
-        />
+        <BarcodeScannerModal onClose={() => setScannerOpen(false)} onScanned={(code) => scanApply.current(code)} />
       ) : null}
-      </>
-      ) : null}
-    </KeyboardAvoidingView>
+    </AppShell>
   );
 }
 
-function useLocationHash(): string {
-  const [hash, setHash] = useState(() =>
-    Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.hash : '',
+function FilterChip({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      onPress={onPress}
+      style={[styles.chip, selected && styles.chipOn]}
+    >
+      <Text style={selected ? styles.chipLabelOn : styles.chipLabel}>{label}</Text>
+    </Pressable>
   );
+}
+
+function PantryCard({
+  item,
+  zip,
+  priceRefresh,
+  onEdit,
+  onRemove,
+  onAdjust,
+}: {
+  item: PantryItem;
+  zip: string;
+  priceRefresh: number;
+  onEdit: () => void;
+  onRemove: () => void;
+  onAdjust: (id: string, delta: number) => void;
+}) {
+  const level = stockLevel(item.quantity, item.low_stock_at);
+  const badge = level === 'out' ? 'Out of stock' : level === 'low' ? 'Low stock' : 'In stock';
+  const barColor = level === 'out' ? colors.error : level === 'low' ? colors.secondary : colors.primary;
+  const pct = stockMeter(Number(item.quantity), item.low_stock_at);
+  const amount = item.unit ? `${quantityToInput(item.quantity)} ${item.unit}` : quantityToInput(item.quantity);
+  const place = item.location ? storageLocationLabel(item.location) : null;
+  const meta = [
+    place,
+    `Low at ${quantityToInput(lowStockThreshold(item.low_stock_at))}`,
+    item.expires_on ? `Expires ${item.expires_on}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <View style={styles.itemCard}>
+      <View style={styles.itemHead}>
+        <View style={styles.itemTitles}>
+          <Text style={styles.itemName}>{item.name}</Text>
+          <Text style={styles.itemMeta}>{meta}</Text>
+        </View>
+        <Text
+          style={[
+            styles.badge,
+            level === 'out' && styles.badgeOut,
+            level === 'low' && styles.badgeLow,
+            level === 'ok' && styles.badgeOk,
+          ]}
+        >
+          {badge}
+        </Text>
+      </View>
+      <View accessibilityElementsHidden style={styles.meter}>
+        <View style={[styles.meterFill, { backgroundColor: barColor, width: `${pct}%` }]} />
+      </View>
+      <View style={styles.itemFoot}>
+        <View style={styles.itemStock}>
+          {item.barcode ? <ItemPrices barcode={item.barcode} key={`${item.barcode}-${priceRefresh}`} zip={zip} /> : null}
+          <Text style={styles.qtyLeft}>{amount} left</Text>
+        </View>
+        <View accessibilityLabel={`Quantity for ${item.name}`} style={styles.stepper}>
+          <Pressable
+            accessibilityLabel={`Decrease quantity for ${item.name}`}
+            accessibilityRole="button"
+            disabled={Number(item.quantity) <= 0}
+            onPress={() => onAdjust(item.id, -1)}
+            style={[styles.step, Number(item.quantity) <= 0 && ui.disabled]}
+          >
+            <Icon color={colors.onSurface} name="remove" size={18} />
+          </Pressable>
+          <Text style={styles.stepValue}>{quantityToInput(item.quantity)}</Text>
+          <Pressable
+            accessibilityLabel={`Increase quantity for ${item.name}`}
+            accessibilityRole="button"
+            onPress={() => onAdjust(item.id, 1)}
+            style={[styles.step, styles.stepPlus]}
+          >
+            <Icon color={colors.onPrimary} name="add" size={18} />
+          </Pressable>
+        </View>
+      </View>
+      <View style={styles.itemActions}>
+        <Pressable accessibilityLabel={`Edit ${item.name}`} accessibilityRole="button" onPress={onEdit}>
+          <Text style={styles.editLabel}>Edit</Text>
+        </Pressable>
+        <Pressable accessibilityLabel={`Remove ${item.name}`} accessibilityRole="button" onPress={onRemove}>
+          <Text style={styles.removeLabel}>Remove</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function stockMeter(quantity: number, lowStockAt: number | string | null | undefined): number {
+  if (!Number.isFinite(quantity) || quantity <= 0) return 0;
+  const low = Number(lowStockAt);
+  const threshold = Number.isFinite(low) && low >= 0 ? low : 1;
+  const span = Math.max(threshold * 2, 1);
+  return Math.min(100, Math.round((quantity / span) * 100));
+}
+
+function useLocationHash(): string {
+  const [hash, setHash] = useState(() => (Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.hash : ''));
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
     const sync = () => setHash(window.location.hash);
@@ -633,127 +981,266 @@ function useLocationHash(): string {
   return hash;
 }
 
-function PrimaryButton({
-  disabled,
-  label,
-  onPress,
-}: {
-  disabled: boolean;
-  label: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed, disabled && styles.disabled]}
-    >
-      <Text style={styles.primaryButtonLabel}>{label}</Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#f4f5ef' },
+  safeArea: { backgroundColor: colors.surfaceContainer, flex: 1 },
   centered: { flex: 1 },
-  authContainer: { flex: 1, justifyContent: 'center', padding: 24, width: '100%', maxWidth: 520, alignSelf: 'center' },
-  brandBlock: { marginBottom: 40 },
-  eyebrow: { color: '#52735e', fontSize: 12, fontWeight: '700', letterSpacing: 1.4 },
-  title: { color: '#183b2c', fontSize: 32, fontWeight: '700', marginTop: 8 },
-  subtitle: { color: '#5f6d64', fontSize: 16, lineHeight: 23, marginTop: 8 },
-  sectionTitle: { color: '#183b2c', fontSize: 20, fontWeight: '700', marginBottom: 14 },
-  input: {
-    backgroundColor: '#fff',
-    borderColor: '#e1e6dc',
-    borderRadius: 12,
-    borderWidth: 1,
-    color: '#183b2c',
-    fontSize: 16,
-    marginBottom: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-  },
-  primaryButton: {
-    alignItems: 'center',
-    backgroundColor: '#2f6b4f',
-    borderRadius: 12,
-    justifyContent: 'center',
-    minHeight: 50,
-    paddingHorizontal: 18,
-  },
-  primaryButtonLabel: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  pressed: { opacity: 0.82 },
-  disabled: { opacity: 0.6 },
-  textButton: { alignItems: 'center', marginTop: 18, padding: 8 },
-  textButtonLabel: { color: '#2f6b4f', fontSize: 14, fontWeight: '600' },
-  page: { alignSelf: 'center', flex: 1, maxWidth: 560, paddingHorizontal: 20, paddingTop: 18, width: '100%' },
-  header: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  accountLabel: { color: '#68746c', fontSize: 13, marginBottom: 12, marginTop: 4 },
-  zipLabel: { color: '#183b2c', fontSize: 13, fontWeight: '700', marginBottom: 6 },
-  zipHint: { color: '#68746c', fontSize: 13, lineHeight: 18, marginBottom: 16, marginTop: -4 },
-  card: {
-    backgroundColor: '#e9eee4',
-    borderRadius: 18,
-    marginBottom: 28,
-    padding: 16,
-  },
-  modalBackdrop: {
-    backgroundColor: 'rgba(24, 59, 44, 0.45)',
+  auth: {
     flex: 1,
-    width: '100%',
-  },
-  modalScroller: { flex: 1, width: '100%' },
-  modalScroll: {
-    flexGrow: 1,
     justifyContent: 'center',
-    padding: 20,
+    padding: space.xl,
     width: '100%',
   },
-  editorCard: {
+  authBrand: { alignItems: 'flex-start', marginBottom: space.xl },
+  authMark: {
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: radius.control,
+    height: 48,
+    justifyContent: 'center',
+    marginBottom: space.md,
+    width: 48,
+  },
+  authTitle: { ...textType.displayLgMobile, color: colors.onSurface },
+  authSubtitle: { ...textType.bodyLg, color: colors.onSurfaceVariant, marginTop: space.sm },
+  list: { flex: 1, overflow: 'hidden' },
+  listContent: { paddingBottom: 128, paddingHorizontal: space.page },
+  listHeader: { paddingTop: space.lg },
+  heroTop: { alignItems: 'flex-start', flexDirection: 'row', justifyContent: 'space-between', gap: space.sm },
+  kicker: { ...textType.labelMd, color: colors.onSurfaceVariant },
+  heroCount: { alignItems: 'baseline', flexDirection: 'row', gap: space.sm, marginTop: 4 },
+  heroNumber: { ...textType.displayLgMobile, color: colors.onSurface },
+  heroCaption: { ...textType.bodyMd, color: colors.onSurfaceVariant },
+  lowChip: {
+    alignItems: 'center',
+    backgroundColor: colors.errorContainer,
+    borderRadius: radius.full,
+    flexDirection: 'row',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  lowChipOk: { backgroundColor: colors.surfaceVariant },
+  lowChipLabel: { ...textType.labelMd, color: colors.onErrorContainer },
+  lowChipLabelOk: { color: colors.onSurfaceVariant },
+  heroFoot: {
+    alignItems: 'flex-end',
+    borderTopColor: colors.outlineVariant,
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: space.md,
+    paddingTop: space.md,
+  },
+  heroRestock: { ...textType.monoMd, color: colors.primary, marginTop: 2 },
+  manualLink: { ...textType.labelMd, color: colors.primary, textDecorationLine: 'underline' },
+  searchWrap: { marginBottom: space.sm, position: 'relative' },
+  searchIcon: { left: 12, position: 'absolute', top: 12, zIndex: 1 },
+  searchInput: {
+    ...inputStyle,
+    backgroundColor: colors.surfaceContainerLowest,
+    marginBottom: 0,
+    paddingLeft: 40,
+  },
+  filters: { gap: space.sm, paddingBottom: space.md },
+  chip: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipLabel: { ...textType.labelMd, color: colors.onSurface },
+  chipLabelOn: { ...textType.labelMd, color: colors.onPrimary },
+  sectionRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: space.sm,
+    marginTop: space.sm,
+  },
+  sectionTitle: { ...textType.titleLg, color: colors.onSurface },
+  sectionCount: { ...textType.labelMd, color: colors.onSurfaceVariant },
+  sectionCountAlert: { ...textType.labelMd, color: colors.error },
+  emptyCard: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    gap: space.sm,
+    padding: space.xl,
+  },
+  emptyTitle: { ...textType.titleMd, color: colors.onSurface },
+  emptyBody: { ...textType.bodySm, color: colors.onSurfaceVariant, textAlign: 'center' },
+  itemCard: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    gap: space.sm,
+    marginBottom: space.sm,
+    padding: space.lg,
+  },
+  itemHead: { alignItems: 'flex-start', flexDirection: 'row', gap: space.sm, justifyContent: 'space-between' },
+  itemTitles: { flex: 1, minWidth: 0 },
+  itemName: { ...textType.titleMd, color: colors.onSurface },
+  itemMeta: { ...textType.bodySm, color: colors.onSurfaceVariant, marginTop: 2 },
+  badge: {
+    ...textType.labelSm,
+    borderRadius: radius.full,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  badgeOut: { backgroundColor: colors.errorContainer, color: colors.onErrorContainer },
+  badgeLow: { backgroundColor: colors.secondaryContainer, color: colors.onSecondaryContainer },
+  badgeOk: { backgroundColor: colors.surfaceVariant, color: colors.onSurfaceVariant },
+  meter: {
+    backgroundColor: colors.surfaceContainer,
+    borderRadius: radius.full,
+    height: 6,
+    overflow: 'hidden',
+  },
+  meterFill: { borderRadius: radius.full, height: 6 },
+  itemFoot: { alignItems: 'center', flexDirection: 'row', gap: space.sm, justifyContent: 'space-between' },
+  itemStock: { flex: 1, minWidth: 0 },
+  qtyLeft: { ...textType.monoSm, color: colors.onSurfaceVariant, marginTop: 2 },
+  stepper: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    padding: 4,
+  },
+  step: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    height: 32,
+    justifyContent: 'center',
+    width: 32,
+  },
+  stepPlus: { backgroundColor: colors.primary, borderColor: colors.primary },
+  stepValue: { ...textType.monoMd, color: colors.onSurface, minWidth: 24, textAlign: 'center' },
+  itemActions: { flexDirection: 'row', gap: space.lg },
+  editLabel: { ...textType.labelMd, color: colors.primary },
+  removeLabel: { ...textType.labelMd, color: colors.error },
+  fab: {
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderColor: colors.primaryContainer,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    bottom: 16,
+    flexDirection: 'row',
+    gap: space.sm,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    position: 'absolute',
+    right: 16,
+    shadowColor: '#1C1C19',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+  },
+  fabLabel: { ...textType.labelLg, color: colors.onPrimary },
+  demoNote: {
+    ...textType.bodySm,
+    backgroundColor: colors.surfaceVariant,
+    borderRadius: radius.card,
+    color: colors.onSurfaceVariant,
+    marginBottom: space.md,
+    padding: space.md,
+  },
+  noticeOk: {
+    ...textType.bodySm,
+    backgroundColor: colors.surfaceVariant,
+    color: colors.onSurfaceVariant,
+    marginHorizontal: space.page,
+    marginTop: space.sm,
+    padding: space.sm,
+  },
+  demoShopping: {
+    ...textType.bodyMd,
+    color: colors.onSurfaceVariant,
+    padding: space.page,
+  },
+  noticeBad: {
+    ...textType.bodySm,
+    backgroundColor: colors.errorContainer,
+    color: colors.onErrorContainer,
+    marginHorizontal: space.page,
+    marginTop: space.sm,
+    padding: space.sm,
+  },
+  sheetBackdrop: {
+    backgroundColor: 'rgba(49, 48, 45, 0.5)',
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    borderWidth: 1,
+    maxHeight: '92%',
+    paddingBottom: space.lg,
+    paddingHorizontal: space.lg,
+    paddingTop: space.sm,
+    width: '100%',
     alignSelf: 'center',
-    backgroundColor: '#e9eee4',
-    borderRadius: 18,
-    maxWidth: 480,
-    padding: 16,
-    width: '100%',
+    maxWidth: 448,
   },
-  list: { flex: 1 },
-  listContent: { paddingBottom: 24 },
-  emptyText: { color: '#68746c', lineHeight: 22, paddingVertical: 14 },
-  itemRow: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    marginBottom: 10,
-    padding: 16,
+  sheetHandle: {
+    alignSelf: 'center',
+    backgroundColor: colors.outlineVariant,
+    borderRadius: radius.full,
+    height: 4,
+    marginBottom: space.md,
+    width: 36,
   },
-  itemTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  itemBody: { flex: 1, marginRight: 12 },
-  itemActions: { alignItems: 'center', flexDirection: 'row', flexShrink: 0, gap: 14 },
-  nameRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  itemName: { color: '#183b2c', flexShrink: 1, fontSize: 16, fontWeight: '600' },
-  outBadge: {
-    backgroundColor: '#f8e4e1',
-    borderRadius: 999,
-    color: '#a3483d',
-    fontSize: 12,
-    fontWeight: '700',
-    overflow: 'hidden',
+  sheetHeader: { alignItems: 'flex-start', flexDirection: 'row', gap: space.md, marginBottom: space.md },
+  sheetTitles: { flex: 1, minWidth: 0 },
+  sheetTitle: { ...textType.titleLg, color: colors.onSurface },
+  sheetSubtitle: { ...textType.bodySm, color: colors.onSurfaceVariant, marginTop: 2 },
+  iconButton: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderRadius: radius.full,
+    height: 36,
+    justifyContent: 'center',
+    width: 36,
+  },
+  segment: {
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    marginBottom: space.md,
+    padding: 4,
+  },
+  segmentTab: {
+    alignItems: 'center',
+    borderRadius: radius.sm,
+    flex: 1,
+    flexDirection: 'row',
+    gap: 4,
+    justifyContent: 'center',
+    minHeight: 40,
     paddingHorizontal: 8,
-    paddingVertical: 2,
   },
-  lowBadge: {
-    backgroundColor: '#fff4e5',
-    borderRadius: 999,
-    color: '#7a4e12',
-    fontSize: 12,
-    fontWeight: '700',
-    overflow: 'hidden',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  itemAmount: { color: '#68746c', fontSize: 14, marginTop: 4 },
-  formError: { color: '#a3483d', fontSize: 14, lineHeight: 20, marginBottom: 12 },
-  editLabel: { color: '#2f6b4f', fontSize: 14, fontWeight: '600' },
-  removeLabel: { color: '#a3483d', fontSize: 14, fontWeight: '600' },
+  segmentOn: { backgroundColor: colors.primary },
+  segmentLabel: { ...textType.labelMd, color: colors.onSurfaceVariant },
+  segmentOnLabel: { ...textType.labelMd, color: colors.onPrimary },
+  sheetScroll: { paddingBottom: space.xl },
 });

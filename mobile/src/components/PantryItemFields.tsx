@@ -1,5 +1,6 @@
 import { createElement, type ChangeEvent, type CSSProperties } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { colors, radius, type as textType } from '../theme';
 import {
   EXPIRATION_DAY_CHOICES,
   STORAGE_LOCATIONS,
@@ -57,11 +58,12 @@ export function PantryItemFields({
 
   return (
     <>
+      <Text style={styles.fieldLabel}>Item name</Text>
       <TextInput
         accessibilityLabel="Food name"
         onChangeText={onNameChange}
         placeholder="Food name"
-        placeholderTextColor="#7d857e"
+        placeholderTextColor={colors.outline}
         style={styles.input}
         value={name}
       />
@@ -71,7 +73,7 @@ export function PantryItemFields({
           keyboardType="decimal-pad"
           onChangeText={onQuantityChange}
           placeholder="Quantity"
-          placeholderTextColor="#7d857e"
+          placeholderTextColor={colors.outline}
           style={[styles.input, styles.quantityInput]}
           value={quantity}
         />
@@ -79,7 +81,7 @@ export function PantryItemFields({
           accessibilityLabel="Unit"
           onChangeText={onUnitChange}
           placeholder="Unit (e.g. cans)"
-          placeholderTextColor="#7d857e"
+          placeholderTextColor={colors.outline}
           style={[styles.input, styles.unitInput]}
           value={unit}
         />
@@ -92,7 +94,7 @@ export function PantryItemFields({
         keyboardType="decimal-pad"
         onChangeText={onLowStockAtChange}
         placeholder="1"
-        placeholderTextColor="#7d857e"
+        placeholderTextColor={colors.outline}
         style={styles.input}
         value={lowStockAt}
       />
@@ -183,7 +185,7 @@ function ExpirationDateField({
       autoCorrect={false}
       onChangeText={onChangeText}
       placeholder="YYYY-MM-DD"
-      placeholderTextColor="#7d857e"
+      placeholderTextColor={colors.outline}
       style={styles.input}
       value={value}
     />
@@ -191,40 +193,43 @@ function ExpirationDateField({
 }
 
 const webDateInput: CSSProperties = {
-  backgroundColor: '#fff',
-  borderColor: '#e1e6dc',
-  borderRadius: 12,
+  backgroundColor: colors.surfaceContainerLow,
+  borderColor: colors.outlineVariant,
+  borderRadius: radius.control,
   borderStyle: 'solid',
   borderWidth: 1,
   boxSizing: 'border-box',
-  color: '#183b2c',
-  fontSize: 16,
+  color: colors.onSurface,
+  fontFamily: textType.bodyMd.fontFamily,
+  fontSize: 14,
   marginBottom: 12,
-  minHeight: 48,
-  paddingBottom: 13,
-  paddingLeft: 14,
-  paddingRight: 14,
-  paddingTop: 13,
+  minHeight: 44,
+  paddingBottom: 10,
+  paddingLeft: 12,
+  paddingRight: 12,
+  paddingTop: 10,
   width: '100%',
 };
 
 const styles = StyleSheet.create({
   input: {
-    backgroundColor: '#fff',
-    borderColor: '#e1e6dc',
-    borderRadius: 12,
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
     borderWidth: 1,
-    color: '#183b2c',
-    fontSize: 16,
+    color: colors.onSurface,
+    fontFamily: textType.bodyMd.fontFamily,
+    fontSize: 14,
     marginBottom: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   row: { flexDirection: 'row', gap: 10, width: '100%' },
   quantityInput: { flex: 1, minWidth: 0 },
   unitInput: { flex: 2, minWidth: 0 },
-  fieldLabel: { color: '#183b2c', fontSize: 13, fontWeight: '700', marginBottom: 8 },
-  fieldHint: { color: '#68746c', fontSize: 13, lineHeight: 18, marginBottom: 8, marginTop: -2 },
+  fieldLabel: { ...textType.labelMd, color: colors.onSurface, marginBottom: 8 },
+  fieldHint: { ...textType.bodySm, color: colors.onSurfaceVariant, marginBottom: 8 },
   choiceRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -233,32 +238,32 @@ const styles = StyleSheet.create({
   },
   choice: {
     alignItems: 'center',
-    backgroundColor: '#fff',
-    borderColor: '#c9d4cb',
-    borderRadius: 12,
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.full,
     borderWidth: 1,
     flexDirection: 'row',
     flexGrow: 1,
     gap: 8,
     justifyContent: 'center',
-    minHeight: 48,
+    minHeight: 44,
     minWidth: '30%',
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     paddingVertical: 8,
   },
   choiceWide: { flexBasis: '100%' },
-  choiceSelected: { backgroundColor: '#e7f2eb', borderColor: '#2f6b4f' },
+  choiceSelected: { backgroundColor: colors.primary, borderColor: colors.primary },
   radioOuter: {
     alignItems: 'center',
-    borderColor: '#8aa394',
+    borderColor: colors.outline,
     borderRadius: 9,
     borderWidth: 2,
     height: 18,
     justifyContent: 'center',
     width: 18,
   },
-  radioOuterSelected: { borderColor: '#2f6b4f' },
-  radioInner: { backgroundColor: '#2f6b4f', borderRadius: 5, height: 10, width: 10 },
-  choiceLabel: { color: '#183b2c', fontSize: 15, fontWeight: '600' },
-  choiceLabelSelected: { fontWeight: '700' },
+  radioOuterSelected: { borderColor: colors.onPrimary },
+  radioInner: { backgroundColor: colors.onPrimary, borderRadius: 5, height: 10, width: 10 },
+  choiceLabel: { ...textType.labelMd, color: colors.onSurface },
+  choiceLabelSelected: { color: colors.onPrimary },
 });
