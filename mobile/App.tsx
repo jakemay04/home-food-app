@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,11 +14,20 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import type { Session } from '@supabase/supabase-js';
+import { productTitle } from '../shared/prices/format';
+import type { CatalogProduct } from '../shared/prices/types';
+import { BarcodeEntry } from './src/components/BarcodeEntry';
+import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
+import { ItemPrices, PriceCompare, ProductMatch } from './src/components/PriceCompare';
 import { supabase } from './src/lib/supabase';
 import { parsePantryItemInput, quantityToInput } from './src/pantryItem';
+import { useBarcodeLookup } from './src/useBarcodeLookup';
 import type { PantryItem } from './src/types';
+
+const ZIP_KEY = 'smart-pantry-zip';
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -45,11 +54,7 @@ export default function App() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      {session ? (
-        <PantryScreen email={session.user.email ?? ''} />
-      ) : (
-        <AuthScreen />
-      )}
+      {session ? <PantryScreen email={session.user.email ?? ''} /> : <AuthScreen />}
     </SafeAreaView>
   );
 }
@@ -193,11 +198,15 @@ function PantryItemFields({
 
 function EditItemModal({
   item,
+  zip,
+  onOpenScanner,
   onClose,
   onSaved,
   onRefresh,
 }: {
   item: PantryItem;
+  zip: string;
+  onOpenScanner: (apply: (barcode: string) => void) => void;
   onClose: () => void;
   onSaved: () => void;
   onRefresh: () => void;
@@ -207,11 +216,13 @@ function EditItemModal({
   const [unit, setUnit] = useState(item.unit ?? '');
   const [location, setLocation] = useState(item.location ?? '');
   const [expiresOn, setExpiresOn] = useState(item.expires_on ?? '');
+  const [barcode, setBarcode] = useState(item.barcode ?? '');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
+  const { state, product, lookupCode } = useBarcodeLookup(barcode, zip);
 
   async function save() {
-    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn });
+    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn, barcode });
     if (!parsed.ok) {
       setFormError(parsed.message);
       Alert.alert('Check the item', parsed.message);
@@ -258,6 +269,20 @@ function EditItemModal({
         >
           <View style={styles.editorCard}>
             <Text style={styles.sectionTitle}>Edit {item.name}</Text>
+            <BarcodeEntry
+              lookingUp={state.status === 'loading'}
+              onChangeText={setBarcode}
+              onLookup={() => lookupCode(barcode)}
+              onScan={() =>
+                onOpenScanner((code) => {
+                  setBarcode(code);
+                  lookupCode(code);
+                })
+              }
+              value={barcode}
+            />
+            <ProductMatch product={product} />
+            <PriceCompare onRetry={() => lookupCode(barcode)} state={state} />
             <PantryItemFields
               expiresOn={expiresOn}
               location={location}
@@ -299,8 +324,61 @@ function PantryScreen({ email }: { email: string }) {
   const [unit, setUnit] = useState('');
   const [location, setLocation] = useState('');
   const [expiresOn, setExpiresOn] = useState('');
+  const [barcode, setBarcode] = useState('');
+  const [zip, setZip] = useState('');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const scanApply = useRef<(code: string) => void>(() => undefined);
+  const nameDirty = useRef(false);
+  const filledFor = useRef('');
+  const autoUnit = useRef('');
+  const unitRef = useRef(unit);
+  useEffect(() => {
+    unitRef.current = unit;
+  }, [unit]);
+
+  const { state: priceState, product, lookupCode } = useBarcodeLookup(barcode, zip, applyProduct, {
+    previewProduct: true,
+  });
+
+  function applyProduct(found: CatalogProduct, code: string) {
+    if (!found.found) {
+      if (filledFor.current && filledFor.current !== code && !nameDirty.current) {
+        setName('');
+        if (unitRef.current === autoUnit.current) {
+          autoUnit.current = '';
+          setUnit('');
+        }
+        filledFor.current = '';
+      }
+      return;
+    }
+    if (nameDirty.current && filledFor.current === code) return;
+
+    const title = productTitle(found);
+    if (title) {
+      filledFor.current = code;
+      nameDirty.current = false;
+      setName(title);
+    }
+    const nextUnit = found.quantityLabel && found.quantityLabel.length <= 24 ? found.quantityLabel : '';
+    if (!unitRef.current.trim() || unitRef.current === autoUnit.current) {
+      autoUnit.current = nextUnit;
+      setUnit(nextUnit);
+    }
+  }
+
+  function openScanner(apply: (code: string) => void) {
+    scanApply.current = apply;
+    setScannerOpen(true);
+  }
+
+  function updateZip(value: string) {
+    const next = value.replace(/\D/g, '').slice(0, 5);
+    setZip(next);
+    AsyncStorage.setItem(ZIP_KEY, next).catch(() => undefined);
+  }
 
   async function loadItems() {
     const { data, error } = await supabase
@@ -318,10 +396,27 @@ function PantryScreen({ email }: { email: string }) {
 
   useEffect(() => {
     loadItems();
+    AsyncStorage.getItem(ZIP_KEY)
+      .then((saved) => {
+        if (saved && /^\d{5}$/.test(saved)) setZip(saved);
+      })
+      .catch(() => undefined);
   }, []);
 
+  function resetForm() {
+    nameDirty.current = false;
+    filledFor.current = '';
+    autoUnit.current = '';
+    setName('');
+    setQuantity('1');
+    setUnit('');
+    setLocation('');
+    setExpiresOn('');
+    setBarcode('');
+  }
+
   async function addItem() {
-    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn });
+    const parsed = parsePantryItemInput({ name, quantity, unit, location, expiresOn, barcode });
     if (!parsed.ok) {
       setFormError(parsed.message);
       Alert.alert('Check the item', parsed.message);
@@ -339,11 +434,7 @@ function PantryScreen({ email }: { email: string }) {
       return;
     }
 
-    setName('');
-    setQuantity('1');
-    setUnit('');
-    setLocation('');
-    setExpiresOn('');
+    resetForm();
     loadItems();
   }
 
@@ -357,7 +448,10 @@ function PantryScreen({ email }: { email: string }) {
   }
 
   return (
-    <View style={styles.page}>
+    <KeyboardAvoidingView
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={styles.page}
+    >
       <View style={styles.header}>
         <View>
           <Text style={styles.eyebrow}>YOUR KITCHEN</Text>
@@ -368,68 +462,107 @@ function PantryScreen({ email }: { email: string }) {
         </Pressable>
       </View>
       <Text style={styles.accountLabel}>{email}</Text>
+      <Text style={styles.zipLabel}>Prices near</Text>
+      <TextInput
+        keyboardType="number-pad"
+        maxLength={5}
+        onChangeText={updateZip}
+        placeholder="ZIP code for Kroger"
+        placeholderTextColor="#7d857e"
+        style={styles.input}
+        value={zip}
+      />
+      <Text style={styles.zipHint}>Kroger uses a nearby store. Walmart prices are online. Saved on this phone.</Text>
 
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Add an item</Text>
-        <PantryItemFields
-          expiresOn={expiresOn}
-          location={location}
-          name={name}
-          onExpiresOnChange={setExpiresOn}
-          onLocationChange={setLocation}
-          onNameChange={setName}
-          onQuantityChange={setQuantity}
-          onUnitChange={setUnit}
-          quantity={quantity}
-          unit={unit}
-        />
-        {formError ? (
-          <Text accessibilityRole="alert" style={styles.formError}>
-            {formError}
-          </Text>
-        ) : null}
-        <PrimaryButton disabled={busy} label={busy ? 'Adding…' : 'Add to pantry'} onPress={addItem} />
-      </View>
-
-      <Text style={styles.sectionTitle}>Pantry items</Text>
       <FlatList
         contentContainerStyle={styles.listContent}
         data={items}
+        style={styles.list}
+        keyboardShouldPersistTaps="handled"
         keyExtractor={(item) => item.id}
-        ListEmptyComponent={<Text style={styles.emptyText}>Your pantry is empty. Add your first item above.</Text>}
+        ListEmptyComponent={
+          <Text style={styles.emptyText}>Your pantry is empty. Scan a barcode or add your first item above.</Text>
+        }
+        ListHeaderComponent={
+          <View>
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Add an item</Text>
+              <BarcodeEntry
+                lookingUp={priceState.status === 'loading'}
+                onChangeText={setBarcode}
+                onLookup={() => lookupCode(barcode)}
+                onScan={() =>
+                  openScanner((code) => {
+                    nameDirty.current = false;
+                    setBarcode(code);
+                    lookupCode(code);
+                  })
+                }
+                value={barcode}
+              />
+              <ProductMatch product={product} />
+              <PriceCompare onRetry={() => lookupCode(barcode)} state={priceState} />
+              <PantryItemFields
+                expiresOn={expiresOn}
+                location={location}
+                name={name}
+                onExpiresOnChange={setExpiresOn}
+                onLocationChange={setLocation}
+                onNameChange={(value) => {
+                  nameDirty.current = true;
+                  setName(value);
+                }}
+                onQuantityChange={setQuantity}
+                onUnitChange={setUnit}
+                quantity={quantity}
+                unit={unit}
+              />
+              {formError ? (
+                <Text accessibilityRole="alert" style={styles.formError}>
+                  {formError}
+                </Text>
+              ) : null}
+              <PrimaryButton disabled={busy} label={busy ? 'Adding…' : 'Add to pantry'} onPress={addItem} />
+            </View>
+            <Text style={styles.sectionTitle}>Pantry items</Text>
+          </View>
+        }
         renderItem={({ item }) => (
           <View style={styles.itemRow}>
-            <Pressable
-              accessibilityLabel={`Edit ${item.name}`}
-              accessibilityRole="button"
-              onPress={() => setEditingItem(item)}
-              style={styles.itemBody}
-            >
-              <Text style={styles.itemName}>{item.name}</Text>
-              <Text style={styles.itemAmount}>
-                {item.unit ? `${item.quantity} ${item.unit}` : item.quantity}
-              </Text>
-              {item.location ? <Text style={styles.itemAmount}>Stored in {item.location}</Text> : null}
-              {item.expires_on ? <Text style={styles.itemAmount}>Expires {item.expires_on}</Text> : null}
-            </Pressable>
-            <View style={styles.itemActions}>
+            <View style={styles.itemTop}>
               <Pressable
                 accessibilityLabel={`Edit ${item.name}`}
                 accessibilityRole="button"
-                hitSlop={8}
                 onPress={() => setEditingItem(item)}
+                style={styles.itemBody}
               >
-                <Text style={styles.editLabel}>Edit</Text>
+                <Text style={styles.itemName}>{item.name}</Text>
+                <Text style={styles.itemAmount}>
+                  {item.unit ? `${item.quantity} ${item.unit}` : item.quantity}
+                </Text>
+                {item.location ? <Text style={styles.itemAmount}>Stored in {item.location}</Text> : null}
+                {item.expires_on ? <Text style={styles.itemAmount}>Expires {item.expires_on}</Text> : null}
               </Pressable>
-              <Pressable
-                accessibilityLabel={`Remove ${item.name}`}
-                accessibilityRole="button"
-                hitSlop={8}
-                onPress={() => removeItem(item)}
-              >
-                <Text style={styles.removeLabel}>Remove</Text>
-              </Pressable>
+              <View style={styles.itemActions}>
+                <Pressable
+                  accessibilityLabel={`Edit ${item.name}`}
+                  accessibilityRole="button"
+                  hitSlop={8}
+                  onPress={() => setEditingItem(item)}
+                >
+                  <Text style={styles.editLabel}>Edit</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityLabel={`Remove ${item.name}`}
+                  accessibilityRole="button"
+                  hitSlop={8}
+                  onPress={() => removeItem(item)}
+                >
+                  <Text style={styles.removeLabel}>Remove</Text>
+                </Pressable>
+              </View>
             </View>
+            {item.barcode ? <ItemPrices barcode={item.barcode} zip={zip} /> : null}
           </View>
         )}
       />
@@ -438,14 +571,22 @@ function PantryScreen({ email }: { email: string }) {
           item={editingItem}
           key={editingItem.id}
           onClose={() => setEditingItem(null)}
+          onOpenScanner={openScanner}
           onRefresh={loadItems}
           onSaved={() => {
             setEditingItem(null);
             loadItems();
           }}
+          zip={zip}
         />
       ) : null}
-    </View>
+      {scannerOpen ? (
+        <BarcodeScannerModal
+          onClose={() => setScannerOpen(false)}
+          onScanned={(code) => scanApply.current(code)}
+        />
+      ) : null}
+    </KeyboardAvoidingView>
   );
 }
 
@@ -473,7 +614,7 @@ function PrimaryButton({
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#f4f5ef' },
   centered: { flex: 1 },
-  authContainer: { flex: 1, justifyContent: 'center', padding: 24 },
+  authContainer: { flex: 1, justifyContent: 'center', padding: 24, width: '100%', maxWidth: 520, alignSelf: 'center' },
   brandBlock: { marginBottom: 40 },
   eyebrow: { color: '#52735e', fontSize: 12, fontWeight: '700', letterSpacing: 1.4 },
   title: { color: '#183b2c', fontSize: 32, fontWeight: '700', marginTop: 8 },
@@ -503,9 +644,11 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.6 },
   textButton: { alignItems: 'center', marginTop: 18, padding: 8 },
   textButtonLabel: { color: '#2f6b4f', fontSize: 14, fontWeight: '600' },
-  page: { flex: 1, paddingHorizontal: 20, paddingTop: 18 },
+  page: { alignSelf: 'center', flex: 1, maxWidth: 560, paddingHorizontal: 20, paddingTop: 18, width: '100%' },
   header: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  accountLabel: { color: '#68746c', fontSize: 13, marginBottom: 20, marginTop: 4 },
+  accountLabel: { color: '#68746c', fontSize: 13, marginBottom: 12, marginTop: 4 },
+  zipLabel: { color: '#183b2c', fontSize: 13, fontWeight: '700', marginBottom: 6 },
+  zipHint: { color: '#68746c', fontSize: 13, lineHeight: 18, marginBottom: 16, marginTop: -4 },
   card: {
     backgroundColor: '#e9eee4',
     borderRadius: 18,
@@ -535,17 +678,16 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 10, width: '100%' },
   quantityInput: { flex: 1, minWidth: 0 },
   unitInput: { flex: 2, minWidth: 0 },
+  list: { flex: 1 },
   listContent: { paddingBottom: 24 },
   emptyText: { color: '#68746c', lineHeight: 22, paddingVertical: 14 },
   itemRow: {
-    alignItems: 'center',
     backgroundColor: '#fff',
     borderRadius: 14,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     marginBottom: 10,
     padding: 16,
   },
+  itemTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   itemBody: { flex: 1, marginRight: 12 },
   itemActions: { alignItems: 'center', flexDirection: 'row', flexShrink: 0, gap: 14 },
   itemName: { color: '#183b2c', fontSize: 16, fontWeight: '600' },

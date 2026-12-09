@@ -3,6 +3,7 @@ export type PantryItemWrite = {
   quantity: number;
   unit: string | null;
   location: string | null;
+  barcode: string | null;
   expires_on: string | null;
 };
 
@@ -12,6 +13,7 @@ export type PantryItemFormInput = {
   unit: string;
   location: string;
   expiresOn: string;
+  barcode: string;
 };
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -51,6 +53,11 @@ export function parsePantryItemInput(
     problems.push('Enter the expiration date as YYYY-MM-DD, or leave it blank.');
   }
 
+  const barcode = input.barcode.trim();
+  if (barcode && !/^\d{8,14}$/.test(barcode)) {
+    problems.push('Enter a barcode of 8 to 14 digits, or leave it blank.');
+  }
+
   if (problems.length > 0) {
     return { ok: false, message: problems.join('\n') };
   }
@@ -62,6 +69,7 @@ export function parsePantryItemInput(
       quantity: amount,
       unit: input.unit.trim() || null,
       location: input.location.trim() || null,
+      barcode: barcode || null,
       expires_on: expiresOn || null,
     },
   };
