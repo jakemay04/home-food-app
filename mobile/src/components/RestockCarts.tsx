@@ -206,38 +206,30 @@ export function RestockPreview({
     >
       {tab !== 'shopping' ? (
         <ScrollView contentContainerStyle={styles.previewIntro}>
-          <Text style={styles.banner}>
-            Sample preview, not your pantry. Prices use the same lookup as the app. Without Kroger credentials they are labeled Sample and are not counted as spending.
-          </Text>
+          <Text style={styles.hint}>Sample preview. Prices are labeled Sample.</Text>
           {tab === 'pantry' ? (
             <Text style={styles.hint}>Sign in to use your pantry. This preview fills Shopping with sample items.</Text>
           ) : (
-            <Text style={styles.hint}>
-              Sign in to connect Kroger, save a ZIP on this phone, and edit the monthly budget. This preview keeps the ZIP on Shopping.
-            </Text>
+            <View>
+              <Text style={styles.hint}>Sign in to connect Kroger. This preview only changes the ZIP below.</Text>
+              <Text style={styles.zipLabel}>Prices near</Text>
+              <TextInput
+                accessibilityLabel="ZIP code for Kroger"
+                keyboardType="number-pad"
+                maxLength={5}
+                onChangeText={(value) => setZip(value.replace(/\D/g, '').slice(0, 5))}
+                placeholder="ZIP code"
+                placeholderTextColor={colors.outline}
+                style={styles.budgetField}
+                value={zip}
+              />
+            </View>
           )}
         </ScrollView>
       ) : (
         <View style={styles.fill}>
           <RestockCartsView
-            header={
-              <View>
-                <Text style={styles.banner}>
-                  Sample preview, not your pantry. Prices use the same lookup as the app. Without Kroger credentials they are labeled Sample and are not counted as spending.
-                </Text>
-                <Text style={styles.zipLabel}>Prices near</Text>
-                <TextInput
-                  accessibilityLabel="ZIP code for Kroger"
-                  keyboardType="number-pad"
-                  maxLength={5}
-                  onChangeText={(value) => setZip(value.replace(/\D/g, '').slice(0, 5))}
-                  placeholder="ZIP code for Kroger"
-                  placeholderTextColor={colors.outline}
-                  style={styles.input}
-                  value={zip}
-                />
-              </View>
-            }
+            header={null}
             controller={controller}
             krogerNotice={krogerNotice}
             krogerRefresh={krogerRefresh}
@@ -532,7 +524,7 @@ function BudgetEditor({
         onChangeText={onChange}
         placeholder="Dollars"
         placeholderTextColor={colors.outline}
-        style={styles.input}
+        style={styles.budgetField}
         value={text}
       />
       <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save budget'} onPress={onSave} />
@@ -602,8 +594,8 @@ function SavedCartList({
 }) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
-  const open = carts.filter((cart) => !cart.orderedAt && !cart.boughtAt);
-  const finished = carts.filter((cart) => cart.orderedAt || cart.boughtAt);
+  const open = carts.filter((cart) => !cart.orderedAt);
+  const finished = carts.filter((cart) => Boolean(cart.orderedAt));
   return (
     <View style={styles.section}>
       <Text style={styles.sectionTitle}>In progress</Text>
@@ -652,16 +644,16 @@ function SavedCartList({
 }
 
 function CartCard({ cart, onOpen }: { cart: SavedCart; onOpen: (id: string) => void }) {
-  const ordered = Boolean(cart.orderedAt);
-  const bought = Boolean(cart.boughtAt);
-  const status = ordered ? 'Ordered' : bought ? 'Bought' : 'In progress';
+  const finished = Boolean(cart.orderedAt);
   return (
     <Pressable accessibilityRole="button" onPress={() => onOpen(cart.id)} style={styles.cartRow}>
       <View style={styles.splitText}>
         <Text style={styles.itemName}>{cart.name}</Text>
         <Text style={styles.muted}>{cartSummary(cart)}</Text>
       </View>
-      <Text style={[styles.statusPill, ordered || bought ? styles.statusDone : styles.statusOpen]}>{status}</Text>
+      <Text style={[styles.statusPill, finished ? styles.statusDone : styles.statusOpen]}>
+        {finished ? 'Ordered' : 'In progress'}
+      </Text>
     </Pressable>
   );
 }
@@ -675,9 +667,7 @@ function BudgetPill({
   liveTotal: number;
   sample: boolean;
 }) {
-  if (remaining == null) {
-    return sample ? <Text style={styles.statusPill}>Sample</Text> : null;
-  }
+  if (remaining == null) return null;
   const left = remaining - (sample ? 0 : liveTotal);
   const over = left < 0;
   return (
@@ -692,8 +682,8 @@ function shortBudgetLine(
   liveTotal: number,
   sample: boolean,
 ): string {
-  if (view.remaining == null) return 'No monthly budget yet.';
-  if (sample && liveTotal <= 0) return 'Sample prices are not counted.';
+  if (view.remaining == null) return '';
+  if (sample && liveTotal <= 0) return '';
   const left = view.remaining - liveTotal;
   if (left < 0) return `Over by $${Math.abs(left).toFixed(2)}.`;
   return `$${left.toFixed(2)} left after this cart.`;
@@ -705,16 +695,8 @@ function cartIsClosed(cart: { boughtAt: string | null; orderedAt: string | null 
 
 function cartSummary(cart: SavedCart): string {
   const count = `${cart.lines.length} item${cart.lines.length === 1 ? '' : 's'}`;
-  if (!cart.boughtAt) return count;
-  const date = new Date(cart.boughtAt).toLocaleDateString();
-  const counted = Number(cart.countedTotal ?? 0);
-  if (counted > 0) return `${count} · Bought ${date} · ${formatCounted(counted)} counted`;
-  if (Number(cart.sampleTotal ?? 0) > 0) return `${count} · Bought ${date} · sample prices not counted`;
-  return `${count} · Bought ${date} · no price counted`;
-}
-
-function formatCounted(amount: number): string {
-  return `$${amount.toFixed(2)}`;
+  if (!cart.orderedAt) return count;
+  return `${count} · ${new Date(cart.orderedAt).toLocaleDateString()}`;
 }
 
 function CartEditor({
@@ -801,7 +783,7 @@ function CartEditor({
     active: activeFrom(priced.rollup, boughtAt),
   });
   const sample = priced.quotes.some((quote) => quote.mode === 'sample');
-  const store = priced.quotes.find((quote) => quote.storeLabel)?.storeLabel ?? null;
+  const storeName = priced.quotes.find((quote) => quote.storeLabel && !/sample/i.test(quote.storeLabel))?.storeLabel ?? null;
 
   async function share() {
     if (priced.invalid) {
@@ -861,7 +843,7 @@ function CartEditor({
             <Text style={styles.totalValue}>{totalLabel(priced.rollup)}</Text>
             <Text style={styles.muted}>
               {lines.length} {lines.length === 1 ? 'item' : 'items'}
-              {store ? ` · ${store}` : ''}
+              {storeName ? ` · ${storeName}` : ''}
             </Text>
           </View>
           <BudgetPill liveTotal={priced.rollup.liveTotal} remaining={budgetView.remaining} sample={sample} />
@@ -884,9 +866,10 @@ function CartEditor({
         ) : null}
         {zip.trim().length < 5 ? <Text style={styles.hint}>Add a ZIP in Settings for a nearby store.</Text> : null}
       </View>
-      {sample ? <Text style={styles.banner}>Sample prices, not live Kroger prices.</Text> : null}
       <View testID="budget-tracker">
-        <Text style={styles.hint}>{shortBudgetLine(budgetView, priced.rollup.liveTotal, sample)}</Text>
+        {shortBudgetLine(budgetView, priced.rollup.liveTotal, sample) ? (
+          <Text style={styles.hint}>{shortBudgetLine(budgetView, priced.rollup.liveTotal, sample)}</Text>
+        ) : null}
       </View>
       {priced.rollup.pendingCount > 0 ? (
         <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)}>
@@ -991,7 +974,7 @@ function CartEditor({
           <Text style={styles.textButtonLabel}>{orderingReady ? 'Mark ordered' : 'Ordering needs a database update'}</Text>
         </Pressable>
       ) : null}
-      {canMarkBought && onMarkBought && !readOnly ? (
+      {canMarkBought && onMarkBought && !readOnly && !orderedAt ? (
         confirm === 'buy' ? (
           <View style={styles.card}>
             <Text style={styles.hint}>Counts live prices this month. Sample prices are skipped.</Text>
@@ -1014,12 +997,7 @@ function CartEditor({
           <PrimaryButton disabled={busy || lines.length === 0} label="Mark as bought" onPress={() => setConfirm('buy')} />
         )
       ) : null}
-      {readOnly && onClearBought ? (
-        <Pressable accessibilityRole="button" onPress={() => void onClearBought()} style={styles.textButton}>
-          <Text style={styles.textButtonLabel}>Not bought yet</Text>
-        </Pressable>
-      ) : null}
-      {canDelete && onDelete ? (
+      {canDelete && onDelete && !orderedAt ? (
         confirm === 'delete' ? (
           <Pressable accessibilityRole="button" onPress={() => void onDelete()} style={styles.textButton}>
             <Text style={styles.removeLabel}>Confirm delete</Text>
@@ -1872,18 +1850,21 @@ const styles = StyleSheet.create({
   autoFillLabel: { ...textType.labelMd, color: colors.primary },
   split: { alignItems: 'center', flexDirection: 'row', gap: space.sm, justifyContent: 'space-between' },
   splitText: { flex: 1, minWidth: 0 },
-  budgetFigure: { ...textType.monoMd, color: colors.onSurface },
-  budgetInput: {
+  budgetFigure: { ...textType.monoMd, color: colors.onSurface, marginBottom: space.sm },
+  budgetField: {
+    alignSelf: 'stretch',
     backgroundColor: colors.surfaceContainerLow,
     borderColor: colors.outlineVariant,
     borderRadius: radius.control,
     borderWidth: 1,
     color: colors.onSurface,
     fontFamily: textType.monoMd.fontFamily,
-    fontSize: 14,
-    minHeight: 44,
-    textAlign: 'right',
-    width: 96,
+    fontSize: 16,
+    marginBottom: space.md,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    width: '100%',
   },
   statusPill: {
     ...textType.labelSm,
