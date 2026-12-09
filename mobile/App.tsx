@@ -634,6 +634,9 @@ function PantryScreen({
           krogerNotice={krogerNotice}
           krogerRefresh={krogerRefresh + priceRefresh}
           pantryItems={items}
+          onInventoryApplied={() => {
+            void loadItems();
+          }}
           priceRefresh={priceRefresh}
           zip={zip}
         />
