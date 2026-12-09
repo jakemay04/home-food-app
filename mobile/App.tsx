@@ -17,13 +17,13 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import type { Session } from '@supabase/supabase-js';
-import { productTitle } from '../shared/prices/format';
-import type { CatalogProduct } from '../shared/prices/types';
+import type { CatalogProduct, RetailerOffer } from '../shared/prices/types';
 import { BarcodeEntry } from './src/components/BarcodeEntry';
 import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
+import { PantryItemFields } from './src/components/PantryItemFields';
 import { ItemPrices, PriceCompare, ProductMatch } from './src/components/PriceCompare';
 import { supabase } from './src/lib/supabase';
-import { parsePantryItemInput, quantityToInput } from './src/pantryItem';
+import { parsePantryItemInput, quantityToInput, storageLocationLabel, suggestPantryFields } from './src/pantryItem';
 import { useBarcodeLookup } from './src/useBarcodeLookup';
 import type { PantryItem } from './src/types';
 
@@ -125,74 +125,6 @@ function AuthScreen() {
         </Text>
       </Pressable>
     </KeyboardAvoidingView>
-  );
-}
-
-function PantryItemFields({
-  name,
-  quantity,
-  unit,
-  location,
-  expiresOn,
-  onNameChange,
-  onQuantityChange,
-  onUnitChange,
-  onLocationChange,
-  onExpiresOnChange,
-}: {
-  name: string;
-  quantity: string;
-  unit: string;
-  location: string;
-  expiresOn: string;
-  onNameChange: (value: string) => void;
-  onQuantityChange: (value: string) => void;
-  onUnitChange: (value: string) => void;
-  onLocationChange: (value: string) => void;
-  onExpiresOnChange: (value: string) => void;
-}) {
-  return (
-    <>
-      <TextInput
-        onChangeText={onNameChange}
-        placeholder="Food name"
-        placeholderTextColor="#7d857e"
-        style={styles.input}
-        value={name}
-      />
-      <View style={styles.row}>
-        <TextInput
-          keyboardType="decimal-pad"
-          onChangeText={onQuantityChange}
-          placeholder="Quantity"
-          placeholderTextColor="#7d857e"
-          style={[styles.input, styles.quantityInput]}
-          value={quantity}
-        />
-        <TextInput
-          onChangeText={onUnitChange}
-          placeholder="Unit (e.g. cans)"
-          placeholderTextColor="#7d857e"
-          style={[styles.input, styles.unitInput]}
-          value={unit}
-        />
-      </View>
-      <TextInput
-        onChangeText={onLocationChange}
-        placeholder="Storage location (e.g. fridge)"
-        placeholderTextColor="#7d857e"
-        style={styles.input}
-        value={location}
-      />
-      <TextInput
-        autoCapitalize="none"
-        onChangeText={onExpiresOnChange}
-        placeholder="Expiration date (YYYY-MM-DD, optional)"
-        placeholderTextColor="#7d857e"
-        style={styles.input}
-        value={expiresOn}
-      />
-    </>
   );
 }
 
@@ -342,8 +274,9 @@ function PantryScreen({ email }: { email: string }) {
     previewProduct: true,
   });
 
-  function applyProduct(found: CatalogProduct, code: string) {
-    if (!found.found) {
+  function applyProduct(found: CatalogProduct, code: string, offers: RetailerOffer[] = []) {
+    const suggestion = suggestPantryFields(found, offers);
+    if (!suggestion.name) {
       if (filledFor.current && filledFor.current !== code && !nameDirty.current) {
         setName('');
         if (unitRef.current === autoUnit.current) {
@@ -356,16 +289,12 @@ function PantryScreen({ email }: { email: string }) {
     }
     if (nameDirty.current && filledFor.current === code) return;
 
-    const title = productTitle(found);
-    if (title) {
-      filledFor.current = code;
-      nameDirty.current = false;
-      setName(title);
-    }
-    const nextUnit = found.quantityLabel && found.quantityLabel.length <= 24 ? found.quantityLabel : '';
+    filledFor.current = code;
+    nameDirty.current = false;
+    setName(suggestion.name);
     if (!unitRef.current.trim() || unitRef.current === autoUnit.current) {
-      autoUnit.current = nextUnit;
-      setUnit(nextUnit);
+      autoUnit.current = suggestion.unit;
+      setUnit(suggestion.unit);
     }
   }
 
@@ -540,7 +469,9 @@ function PantryScreen({ email }: { email: string }) {
                 <Text style={styles.itemAmount}>
                   {item.unit ? `${item.quantity} ${item.unit}` : item.quantity}
                 </Text>
-                {item.location ? <Text style={styles.itemAmount}>Stored in {item.location}</Text> : null}
+                {item.location ? (
+                  <Text style={styles.itemAmount}>Stored in {storageLocationLabel(item.location)}</Text>
+                ) : null}
                 {item.expires_on ? <Text style={styles.itemAmount}>Expires {item.expires_on}</Text> : null}
               </Pressable>
               <View style={styles.itemActions}>
@@ -675,9 +606,6 @@ const styles = StyleSheet.create({
     padding: 16,
     width: '100%',
   },
-  row: { flexDirection: 'row', gap: 10, width: '100%' },
-  quantityInput: { flex: 1, minWidth: 0 },
-  unitInput: { flex: 2, minWidth: 0 },
   list: { flex: 1 },
   listContent: { paddingBottom: 24 },
   emptyText: { color: '#68746c', lineHeight: 22, paddingVertical: 14 },

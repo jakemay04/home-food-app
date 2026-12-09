@@ -4,7 +4,7 @@ An application that helps manage the food in your pantry and uses automation to 
 
 ## Barcode lookup and store prices
 
-From **Add an item**, scan a food barcode or type the digits. The app looks the code up, fills in the product name when Open Food Facts knows it, and shows the Kroger price and any sale. Manual entry still works if you leave the barcode blank. Items saved with a barcode keep a Kroger price line on the pantry list.
+From **Add an item**, scan a food barcode or type the digits. The app looks the code up, fills in the food name when Open Food Facts or a Kroger listing knows it, and fills the package size as the unit when that text is short. Quantity starts at 1, so the item can be saved after changing only the quantity. Storage is a Fridge, Freezer, or Pantry choice. Expiration stays blank until a date is entered or 7, 14, or 30 days from today is chosen. The Kroger price and any sale still show on the form. Manual entry still works if the barcode is left blank. Items saved with a barcode keep a Kroger price line on the pantry list.
 
 Kroger calls run in the Supabase Edge Function `lookup-barcode`, so the client id and secret stay on the server. The phone only sends the barcode, an optional ZIP code, and the signed-in user's token.
 

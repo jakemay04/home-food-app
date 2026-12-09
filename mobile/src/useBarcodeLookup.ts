@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { normalizeBarcode, normalizeZip } from '../../shared/prices/barcode';
 import { fetchOpenFoodFacts } from '../../shared/prices/openFoodFacts';
-import type { CatalogProduct } from '../../shared/prices/types';
+import type { CatalogProduct, RetailerOffer } from '../../shared/prices/types';
 import { fetchPriceLookup, peekPriceLookup, type PriceLookupState } from './priceClient';
 
 type StoredLookup = {
@@ -13,7 +13,7 @@ type StoredLookup = {
 export function useBarcodeLookup(
   barcode: string,
   zip: string,
-  onProduct?: (product: CatalogProduct, barcode: string) => void,
+  onProduct?: (product: CatalogProduct, barcode: string, offers?: RetailerOffer[]) => void,
   options?: { immediate?: boolean; previewProduct?: boolean },
 ) {
   const code = normalizeBarcode(barcode);
@@ -55,7 +55,9 @@ export function useBarcodeLookup(
         state: next,
         product: next.status === 'ready' ? next.result.product : null,
       });
-      if (next.status === 'ready') onProductRef.current?.(next.result.product, nextCode);
+      if (next.status === 'ready') {
+        onProductRef.current?.(next.result.product, nextCode, next.result.retailers);
+      }
     },
     [normalizedZip, previewProduct],
   );
