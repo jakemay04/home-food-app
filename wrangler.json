@@ -1,0 +1,7 @@
+{
+  "name": "home-food-app",
+  "compatibility_date": "2026-12-07",
+  "assets": {
+    "directory": "./mobile/dist"
+  }
+}
