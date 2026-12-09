@@ -10,10 +10,11 @@ import {
   type CameraStream,
 } from '../web/focusCamera';
 
-const WEB_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39'] as const;
+// Code 128 and Code 39 are not the UPC printed under a food barcode.
+const WEB_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'] as const;
 
 type Detector = {
-  detect: (source: CanvasImageSource) => Promise<{ rawValue?: string }[]>;
+  detect: (source: CanvasImageSource) => Promise<{ rawValue?: string; format?: string }[]>;
 };
 
 function prepareVideo(video: HTMLVideoElement) {
@@ -40,7 +41,7 @@ async function createDetector(): Promise<Detector> {
   return new BarcodeDetector({ formats: [...WEB_FORMATS] });
 }
 
-export function BarcodeScannerView({ onScanned }: { onScanned: (data: string) => void }) {
+export function BarcodeScannerView({ onScanned }: { onScanned: (data: string, format?: string) => void }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const onScannedRef = useRef(onScanned);
   const [error, setError] = useState('');
@@ -75,7 +76,7 @@ export function BarcodeScannerView({ onScanned }: { onScanned: (data: string) =>
           if (videoHasDecodableFrame(video)) {
             const codes = await detector.detect(video);
             if (stopped) return;
-            const digits = firstFoodBarcode(codes.map((code) => code.rawValue ?? ''));
+            const digits = firstFoodBarcode(codes);
             if (digits) {
               onScannedRef.current(digits);
               return;

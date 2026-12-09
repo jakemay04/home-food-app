@@ -134,5 +134,5 @@ From the repo root, using that TypeScript install:
 
 ```bash
 mobile/node_modules/.bin/tsc -p supabase/functions/tsconfig.json
-node --experimental-strip-types --test shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts shared/prices/restock.test.ts shared/prices/krogerCart.test.ts mobile/src/authRedirect.test.ts
+node --experimental-strip-types --test shared/prices/barcode.test.ts shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts shared/prices/restock.test.ts shared/prices/krogerCart.test.ts mobile/src/authRedirect.test.ts mobile/src/web/focusCamera.test.ts
 ```

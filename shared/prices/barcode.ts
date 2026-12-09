@@ -58,6 +58,140 @@ export function expandUpcE(digits: string): string | null {
   return `${body}${check}`;
 }
 
+type ScanKind = 'ean13' | 'ean8' | 'upca' | 'upce' | 'unknown' | 'reject';
+
+/** BarcodeDetector names, expo-camera names, and Apple's AVMetadata identifiers. */
+function scanKind(format: string | null | undefined): ScanKind {
+  if (typeof format !== 'string' || !format.trim() || format.trim().toLowerCase() === 'unknown') return 'unknown';
+  const key = format.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (key === 'ean13' || key.endsWith('ean13')) return 'ean13';
+  if (key === 'ean8' || key.endsWith('ean8')) return 'ean8';
+  if (key === 'upca' || key.endsWith('upca')) return 'upca';
+  if (key === 'upce' || key.endsWith('upce')) return 'upce';
+  return 'reject';
+}
+
+/** The symbol itself, or the same symbol with a 2- or 5-digit add-on dropped. */
+function symbolBody(digits: string, length: number): string | null {
+  if (digits.length === length) return digits;
+  const extra = digits.length - length;
+  if (extra === 2 || extra === 5) return digits.slice(0, length);
+  return null;
+}
+
+/**
+ * UPC-E compressed from a 12-digit UPC-A. Null when this UPC-A has no UPC-E
+ * form. The result expands back to the same UPC-A.
+ */
+function compressUpcA(upc12: string): string | null {
+  if (!isValidGtin(upc12) || upc12.length !== 12) return null;
+  const numberSystem = upc12[0] ?? '';
+  if (numberSystem !== '0' && numberSystem !== '1') return null;
+  const manufacturer = upc12.slice(1, 6);
+  const product = upc12.slice(6, 11);
+  const check = upc12[11] ?? '';
+  const m3 = manufacturer[2] ?? '';
+  const m4 = manufacturer[3] ?? '';
+  const m5 = manufacturer[4] ?? '';
+  let compressed = '';
+  if ((m3 === '0' || m3 === '1' || m3 === '2') && m4 === '0' && m5 === '0' && product.startsWith('00')) {
+    compressed = `${manufacturer.slice(0, 2)}${product.slice(2)}${m3}`;
+  } else if (
+    m3 !== '0' &&
+    m3 !== '1' &&
+    m3 !== '2' &&
+    m4 === '0' &&
+    m5 === '0' &&
+    product.startsWith('000')
+  ) {
+    compressed = `${manufacturer.slice(0, 3)}${product.slice(3)}3`;
+  } else if (m4 !== '0' && m5 === '0' && product.startsWith('0000')) {
+    compressed = `${manufacturer.slice(0, 4)}${product.slice(4)}4`;
+  } else if (m5 !== '0' && product.startsWith('0000') && '56789'.includes(product[4] ?? '')) {
+    compressed = `${manufacturer}${product[4] ?? ''}`;
+  } else {
+    return null;
+  }
+  const upcE = `${numberSystem}${compressed}${check}`;
+  return expandUpcE(upcE) === upc12 ? upcE : null;
+}
+
+function upcAFromZeroPadded(digits: string): string | null {
+  if (!digits.startsWith('0') || !isValidGtin(digits)) return null;
+  const upc = digits.slice(1);
+  return isValidGtin(upc) ? upc : null;
+}
+
+function asUpcA(digits: string): string | null {
+  const twelve = symbolBody(digits, 12);
+  if (twelve && isValidGtin(twelve)) return twelve;
+  const thirteen = symbolBody(digits, 13);
+  return thirteen ? upcAFromZeroPadded(thirteen) : null;
+}
+
+function asEan13(digits: string): string | null {
+  const thirteen = symbolBody(digits, 13);
+  if (thirteen && isValidGtin(thirteen)) {
+    if (!thirteen.startsWith('0')) return thirteen;
+    return upcAFromZeroPadded(thirteen);
+  }
+  const twelve = symbolBody(digits, 12);
+  return twelve && isValidGtin(twelve) ? twelve : null;
+}
+
+function asEan8(digits: string): string | null {
+  const eight = symbolBody(digits, 8);
+  return eight && isValidGtin(eight) ? eight : null;
+}
+
+/** Printed 8-digit UPC-E, including when the camera expanded it to 12 or 13 digits. */
+function asUpcE(digits: string): string | null {
+  const thirteen = symbolBody(digits, 13);
+  if (thirteen && isValidGtin(thirteen)) {
+    const compressed = thirteen.startsWith('0') ? compressUpcA(thirteen.slice(1)) : null;
+    return compressed;
+  }
+  const twelve = symbolBody(digits, 12);
+  if (twelve && isValidGtin(twelve)) return compressUpcA(twelve);
+  const eight = symbolBody(digits, 8);
+  return eight && expandUpcE(eight) ? eight : null;
+}
+
+function asUnknownScan(digits: string): string | null {
+  if (digits.length === 13 && isValidGtin(digits)) {
+    return digits.startsWith('0') ? upcAFromZeroPadded(digits) : digits;
+  }
+  if (digits.length === 12 && isValidGtin(digits)) return digits;
+  if (digits.length === 8 && (expandUpcE(digits) || isValidGtin(digits))) return digits;
+  if (digits.length === 14 && isValidGtin(digits)) return digits;
+  return null;
+}
+
+/**
+ * Digits printed under a barcode a camera just read, or null for a partial
+ * read, a failed check digit, or a symbology that is not a retail UPC/EAN.
+ *
+ * UPC-A is often reported as EAN-13 with an extra leading 0: the package
+ * prints `011110417008` and the camera returns `0011110417008`. UPC-E is
+ * often expanded to 13 digits. Code 128 and Code 39 are rejected because
+ * those numbers are not the UPC under the bars.
+ *
+ * Typed barcodes and saved Kroger product ids do not go through this. A
+ * stored id such as `0001111012883` can pass a GTIN check and must be kept
+ * as-is for the cart.
+ */
+export function normalizeScannedBarcode(raw: string, format?: string | null): string | null {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 18) return null;
+  const kind = scanKind(format);
+  if (kind === 'reject') return null;
+  if (kind === 'upca') return asUpcA(digits);
+  if (kind === 'ean13') return asEan13(digits);
+  if (kind === 'ean8') return asEan8(digits);
+  if (kind === 'upce') return asUpcE(digits);
+  return asUnknownScan(digits);
+}
+
 function pushProductId(ids: string[], digits: string): void {
   if (!/^\d{1,13}$/.test(digits)) return;
   const id = digits.padStart(13, '0');
