@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { parseSharePayload, unpricedLabel, type SharePayload } from '../restock';
 import { supabase } from '../lib/supabase';
 import { colors, radius, space, type as textType } from '../theme';
+import { BackButton, LinkButton } from './ui';
 
 const SHARE_STORAGE_PREFIX = 'smart-pantry-share:';
 
@@ -50,9 +51,7 @@ export function SharedRestockList({ token, onClose }: { token: string; onClose: 
 
   return (
     <ScrollView contentContainerStyle={styles.content} style={styles.page}>
-      <Pressable accessibilityRole="button" onPress={onClose} style={styles.back}>
-        <Text style={styles.backLabel}>Back</Text>
-      </Pressable>
+      <BackButton label="Back" onPress={onClose} />
       {loading ? <ActivityIndicator color={colors.primary} /> : null}
       {error ? (
         <Text accessibilityRole="alert" style={styles.error}>
@@ -85,9 +84,11 @@ function ShareBody({ payload }: { payload: SharePayload }) {
             <Text style={styles.muted}>{amount}</Text>
             <Text style={styles.price}>{item.priceLabel ?? 'No price'}</Text>
             {item.dealLabel ? <Text style={styles.deal}>{item.dealLabel}</Text> : null}
-            <Pressable accessibilityRole="link" onPress={() => openExternal(item.href)}>
-              <Text style={styles.link}>{item.linkLabel}</Text>
-            </Pressable>
+            <LinkButton
+              icon={item.linkKind === 'product' ? 'open_in_new' : 'search'}
+              label={item.linkLabel}
+              onPress={() => openExternal(item.href)}
+            />
           </View>
         );
       })}

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, radius, type as textType } from '../theme';
+import { ActivityIndicator, Image, Linking, StyleSheet, Text, View } from 'react-native';
+import { colors, radius, space, type as textType } from '../theme';
+import { LinkButton, OutlineButton } from './ui';
 import {
   formatPriceLabel,
   formatRegularLabel,
@@ -68,11 +69,7 @@ export function PriceCompare({
         <Text accessibilityRole="alert" style={styles.error}>
           {state.message}
         </Text>
-        {onRetry ? (
-          <Pressable accessibilityRole="button" onPress={onRetry}>
-            <Text style={styles.link}>Try again</Text>
-          </Pressable>
-        ) : null}
+        {onRetry ? <OutlineButton label="Try again" onPress={onRetry} style={styles.inlineAction} /> : null}
       </View>
     );
   }
@@ -137,9 +134,7 @@ function OfferCard({ offer }: { offer: RetailerOffer }) {
         <Text style={styles.footnote}>Price for this store. Kroger does not confirm it is on the shelf.</Text>
       ) : null}
       {productUrl ? (
-        <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(productUrl)}>
-          <Text style={styles.link}>View at {retailerName(offer.retailer)}</Text>
-        </Pressable>
+        <LinkButton label={`View at ${retailerName(offer.retailer)}`} onPress={() => void Linking.openURL(productUrl)} />
       ) : null}
     </View>
   );
@@ -177,9 +172,11 @@ function BarcodePrices({ barcode, zip }: { barcode: string; zip: string }) {
     <View style={styles.itemPrices}>
       <PriceSummary state={state} />
       {state.status === 'ready' || state.status === 'error' ? (
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setOpen((value) => !value)}>
-          <Text style={styles.link}>{open ? 'Hide price details' : 'Price details'}</Text>
-        </Pressable>
+        <OutlineButton
+          label={open ? 'Hide price details' : 'Price details'}
+          onPress={() => setOpen((value) => !value)}
+          style={styles.inlineAction}
+        />
       ) : null}
       {open ? <PriceCompare onRetry={() => lookupCode(barcode)} state={state} /> : null}
     </View>
@@ -198,9 +195,11 @@ function NamePrices({ name, zip }: { name: string; zip: string }) {
     <View style={styles.itemPrices}>
       <PriceSummary state={state} />
       {priced ? (
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setOpen((value) => !value)}>
-          <Text style={styles.link}>{open ? 'Hide price details' : 'Price details'}</Text>
-        </Pressable>
+        <OutlineButton
+          label={open ? 'Hide price details' : 'Price details'}
+          onPress={() => setOpen((value) => !value)}
+          style={styles.inlineAction}
+        />
       ) : null}
       {open ? <PriceCompare onRetry={lookup} state={state} /> : null}
     </View>
@@ -244,6 +243,7 @@ const styles = StyleSheet.create({
   message: { ...textType.bodySm, color: colors.onSurfaceVariant, marginTop: 6 },
   footnote: { ...textType.bodySm, color: colors.onSurfaceVariant, marginTop: 6 },
   link: { ...textType.labelMd, color: colors.primary, marginTop: 8 },
+  inlineAction: { alignSelf: 'flex-start', marginTop: space.sm },
   error: { ...textType.bodyMd, color: colors.error },
   errorBox: { marginBottom: 12 },
   muted: { ...textType.bodyMd, color: colors.onSurfaceVariant, marginBottom: 8 },

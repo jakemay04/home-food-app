@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { normalizeScannedBarcode } from '../../../shared/prices/barcode';
-import { colors, radius, space, type } from '../theme';
+import { colors, phoneWidth, radius, space, type } from '../theme';
 import { BarcodeScannerView } from './BarcodeScannerView';
-import { Icon } from './Icon';
+import { IconButton, OutlineButton } from './ui';
 
 export function BarcodeScannerModal({
   onClose,
@@ -54,10 +54,9 @@ export function BarcodeScannerModal({
   return (
     <Modal animationType="slide" onRequestClose={onClose} visible>
       <View style={styles.screen}>
+        <View style={styles.column}>
         <View style={styles.header}>
-          <Pressable accessibilityLabel="Back" accessibilityRole="button" onPress={onClose} style={styles.back}>
-            <Icon color={colors.onSurface} name="arrow_back" size={22} />
-          </Pressable>
+          <IconButton accessibilityLabel="Back" name="arrow_back" onPress={onClose} tone="primary" />
           <View style={styles.headerText}>
             <Text style={styles.headerTitle}>Scan barcode</Text>
             <Text style={styles.headerSub}>Live UPC lookup</Text>
@@ -70,7 +69,7 @@ export function BarcodeScannerModal({
               <Text style={styles.title}>Camera access is off</Text>
               <Text style={styles.copy}>Allow the camera to scan a food barcode, or go back and type the number.</Text>
               {permission.canAskAgain ? (
-                <Pressable onPress={() => void requestPermission()} style={styles.primary}>
+                <Pressable accessibilityRole="button" onPress={() => void requestPermission()} style={styles.primary}>
                   <Text style={styles.primaryLabel}>Allow camera</Text>
                 </Pressable>
               ) : null}
@@ -98,34 +97,26 @@ export function BarcodeScannerModal({
             </View>
           ) : null}
         </View>
-        <Pressable accessibilityRole="button" onPress={onClose} style={styles.close}>
-          <Text style={styles.closeLabel}>Type the barcode instead</Text>
-        </Pressable>
+        <View style={styles.footer}>
+          <OutlineButton label="Type the barcode instead" onPress={onClose} />
+        </View>
+        </View>
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { backgroundColor: colors.surface, flex: 1 },
+  screen: { alignItems: 'center', backgroundColor: colors.surfaceContainer, flex: 1 },
+  column: { backgroundColor: colors.surface, flex: 1, maxWidth: phoneWidth, width: '100%' },
   header: {
     alignItems: 'center',
     borderBottomColor: colors.outlineVariant,
     borderBottomWidth: 1,
     flexDirection: 'row',
-    gap: space.sm,
+    gap: space.md,
     paddingHorizontal: space.page,
     paddingVertical: space.md,
-  },
-  back: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceContainerLow,
-    borderColor: colors.outlineVariant,
-    borderRadius: radius.full,
-    borderWidth: 1,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
   },
   headerText: { flex: 1 },
   headerTitle: { ...type.headlineMd, color: colors.onSurface },
@@ -135,6 +126,7 @@ const styles = StyleSheet.create({
   title: { ...type.titleLg, color: colors.onSurface, textAlign: 'center' },
   copy: { ...type.bodyLg, color: colors.onSurfaceVariant, textAlign: 'center' },
   primary: {
+    alignItems: 'center',
     backgroundColor: colors.primary,
     borderRadius: radius.control,
     justifyContent: 'center',
@@ -187,6 +179,5 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   hint: { ...type.bodySm, color: colors.onSurface, marginTop: space.md, textAlign: 'center' },
-  close: { alignItems: 'center', paddingVertical: space.lg },
-  closeLabel: { ...type.labelLg, color: colors.primary },
+  footer: { paddingBottom: space.lg, paddingHorizontal: space.page, paddingTop: space.sm },
 });

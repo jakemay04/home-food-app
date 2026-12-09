@@ -1,5 +1,8 @@
-import { Pressable, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
-import { colors, radius, type } from '../theme';
+import { Pressable, StyleSheet, Text, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { colors, radius, space, type } from '../theme';
+import { Icon } from './Icon';
+
+type Tone = 'primary' | 'error';
 
 export function PrimaryButton({
   disabled,
@@ -50,6 +53,43 @@ export function SecondaryButton({
   );
 }
 
+export function OutlineButton({
+  accessibilityLabel,
+  disabled,
+  icon,
+  label,
+  onPress,
+  style,
+  tone = 'primary',
+}: {
+  accessibilityLabel?: string;
+  disabled?: boolean;
+  icon?: string;
+  label: string;
+  onPress: () => void;
+  style?: StyleProp<ViewStyle>;
+  tone?: Tone;
+}) {
+  const color = tone === 'error' ? colors.error : colors.primary;
+  return (
+    <Pressable
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        ui.outlineButton,
+        tone === 'error' && ui.outlineError,
+        pressed && ui.pressed,
+        disabled && ui.disabled,
+        style,
+      ]}
+    >
+      <ViewRow icon={icon} iconColor={color} label={label} labelStyle={[ui.outlineLabel, tone === 'error' && ui.outlineErrorLabel]} />
+    </Pressable>
+  );
+}
+
 export function QuietButton({
   disabled,
   label,
@@ -59,17 +99,115 @@ export function QuietButton({
   disabled?: boolean;
   label: string;
   onPress: () => void;
-  tone?: 'primary' | 'error';
+  tone?: Tone;
+}) {
+  return <OutlineButton disabled={disabled} label={label} onPress={onPress} style={ui.stacked} tone={tone} />;
+}
+
+export function DangerButton({
+  disabled,
+  label,
+  onPress,
+  style,
+}: {
+  disabled?: boolean;
+  label: string;
+  onPress: () => void;
+  style?: StyleProp<ViewStyle>;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [ui.quiet, pressed && ui.pressed, disabled && ui.disabled]}
+      style={({ pressed }) => [ui.dangerButton, pressed && ui.pressed, disabled && ui.disabled, style]}
     >
-      <Text style={tone === 'error' ? ui.quietError : ui.quietLabel}>{label}</Text>
+      <Text style={ui.dangerLabel}>{label}</Text>
     </Pressable>
+  );
+}
+
+export function BackButton({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [ui.backButton, pressed && ui.pressed]}
+    >
+      <Icon color={colors.primary} name="arrow_back" size={20} />
+      <Text style={ui.backLabel}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function IconButton({
+  accessibilityLabel,
+  disabled,
+  name,
+  onPress,
+  tone = 'neutral',
+}: {
+  accessibilityLabel: string;
+  disabled?: boolean;
+  name: string;
+  onPress: () => void;
+  tone?: 'neutral' | 'danger' | 'primary';
+}) {
+  const iconColor = tone === 'danger' ? colors.error : tone === 'primary' ? colors.onPrimary : colors.onSurface;
+  return (
+    <Pressable
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        ui.iconButton,
+        tone === 'danger' && ui.iconButtonDanger,
+        tone === 'primary' && ui.iconButtonPrimary,
+        pressed && ui.pressed,
+        disabled && ui.disabled,
+      ]}
+    >
+      <Icon color={iconColor} name={name} size={22} />
+    </Pressable>
+  );
+}
+
+export function LinkButton({
+  icon = 'open_in_new',
+  label,
+  onPress,
+  style,
+}: {
+  icon?: string;
+  label: string;
+  onPress: () => void;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return (
+    <Pressable accessibilityRole="link" onPress={onPress} style={({ pressed }) => [ui.linkButton, pressed && ui.pressed, style]}>
+      <ViewRow icon={icon} iconColor={colors.primary} label={label} labelStyle={ui.linkLabel} />
+    </Pressable>
+  );
+}
+
+function ViewRow({
+  icon,
+  iconColor,
+  label,
+  labelStyle,
+}: {
+  icon?: string;
+  iconColor: string;
+  label: string;
+  labelStyle: StyleProp<TextStyle>;
+}) {
+  return (
+    <>
+      {icon ? <Icon color={iconColor} name={icon} size={18} /> : null}
+      <Text style={labelStyle}>{label}</Text>
+    </>
   );
 }
 
@@ -80,12 +218,46 @@ export const inputStyle = {
   borderWidth: 1,
   color: colors.onSurface,
   fontFamily: type.bodyMd.fontFamily,
-  fontSize: 14,
+  fontSize: 16,
   marginBottom: 12,
-  minHeight: 44,
+  minHeight: 48,
   paddingHorizontal: 12,
   paddingVertical: 10,
 } as const;
+
+export const stepperUi = StyleSheet.create({
+  stepper: {
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outline,
+    borderRadius: radius.full,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    gap: 4,
+    padding: 4,
+  },
+  step: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.primary,
+    borderRadius: radius.full,
+    borderWidth: 1.5,
+    height: 44,
+    justifyContent: 'center',
+    width: 44,
+  },
+  stepPlus: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  value: {
+    ...type.monoMd,
+    color: colors.onSurface,
+    minWidth: 36,
+    textAlign: 'center',
+  },
+});
 
 export const ui = StyleSheet.create({
   primaryButton: {
@@ -99,38 +271,124 @@ export const ui = StyleSheet.create({
   },
   primaryLabel: {
     ...type.labelLg,
+    alignSelf: 'stretch',
     color: colors.onPrimary,
     textAlign: 'center',
   },
   secondaryButton: {
     alignItems: 'center',
-    backgroundColor: colors.surfaceContainerLow,
-    borderColor: colors.outlineVariant,
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outline,
     borderRadius: radius.control,
-    borderWidth: 1,
+    borderWidth: 1.5,
     justifyContent: 'center',
     minHeight: 48,
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
   secondaryLabel: {
-    ...type.labelMd,
+    ...type.labelLg,
+    alignSelf: 'stretch',
     color: colors.primary,
     textAlign: 'center',
   },
-  quiet: {
+  outlineButton: {
     alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.primary,
+    borderRadius: radius.control,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    gap: space.sm,
     justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: 8,
+    minHeight: 48,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
-  quietLabel: {
+  outlineError: {
+    backgroundColor: colors.errorContainer,
+    borderColor: colors.error,
+  },
+  outlineLabel: {
+    ...type.labelLg,
+    color: colors.primary,
+    flexShrink: 1,
+    textAlign: 'center',
+  },
+  outlineErrorLabel: {
+    color: colors.error,
+  },
+  stacked: { marginTop: space.md },
+  dangerButton: {
+    alignItems: 'center',
+    backgroundColor: colors.error,
+    borderRadius: radius.control,
+    justifyContent: 'center',
+    minHeight: 48,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  dangerLabel: {
+    ...type.labelLg,
+    alignSelf: 'stretch',
+    color: colors.onError,
+    textAlign: 'center',
+  },
+  backButton: {
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.primary,
+    borderRadius: radius.control,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    gap: space.sm,
+    marginBottom: space.md,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  backLabel: {
     ...type.labelLg,
     color: colors.primary,
   },
-  quietError: {
+  iconButton: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outline,
+    borderRadius: radius.control,
+    borderWidth: 1.5,
+    height: 44,
+    justifyContent: 'center',
+    width: 44,
+  },
+  iconButtonDanger: {
+    backgroundColor: colors.errorContainer,
+    borderColor: colors.error,
+  },
+  iconButtonPrimary: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  linkButton: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.primary,
+    borderRadius: radius.control,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    gap: space.sm,
+    justifyContent: 'center',
+    marginTop: space.md,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  linkLabel: {
     ...type.labelLg,
-    color: colors.error,
+    color: colors.primary,
+    flexShrink: 1,
+    textAlign: 'center',
   },
   pressed: { opacity: 0.82 },
   disabled: { opacity: 0.5 },

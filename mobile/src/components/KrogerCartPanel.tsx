@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Modal, StyleSheet, Text, View } from 'react-native';
 import { colors, radius, type as textType } from '../theme';
 import { isKrogerCartUrl } from '../../../shared/prices/krogerCart.ts';
 import {
@@ -12,7 +12,7 @@ import {
   type KrogerNotice,
   type KrogerStatus,
 } from '../krogerClient';
-import { PrimaryButton, QuietButton } from './ui';
+import { OutlineButton, PrimaryButton, QuietButton } from './ui';
 
 export function KrogerCartPanel({
   items,
@@ -164,9 +164,7 @@ export function KrogerCartPanel({
                 testID="kroger-open-cart"
               />
             ) : null}
-            <Pressable accessibilityRole="button" onPress={() => setReadyOpen(false)} style={styles.done}>
-              <Text style={styles.doneLabel}>Done</Text>
-            </Pressable>
+            <OutlineButton label="Done" onPress={() => setReadyOpen(false)} style={styles.done} />
           </View>
         </View>
       </Modal>
