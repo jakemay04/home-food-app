@@ -203,6 +203,74 @@ describe('barcode prices', () => {
     assert.ok(calls.some((url) => url.includes('/locations')));
   });
 
+  it('prefers the nearest Smiths grocery store over nearby non-grocery locations', async () => {
+    const product = {
+      productId: '0001111041700',
+      upc: '0001111041700',
+      brand: 'Kroger',
+      description: 'Kroger Product',
+      items: [{ itemId: '0001111041700', price: { regular: 3.49, promo: 0 }, size: '1 each' }],
+    };
+    const productRequests: string[] = [];
+    const result = await lookupBarcode(
+      { barcode: '011110417008', zipCode: '84606' },
+      {
+        env: krogerEnv(),
+        now: () => NOW,
+        fetch: routes((url) => {
+          if (url.includes('openfoodfacts')) return jsonResponse({ status: 0 });
+          if (url.includes('/token')) return jsonResponse({ access_token: 'token-1', expires_in: 1800 });
+          if (url.includes('/locations')) {
+            assert.match(url, /filter\.radiusInMiles=25/);
+            assert.match(url, /filter\.limit=(?:[9-9]|[1-9][0-9]+)/);
+            return jsonResponse({
+              data: [
+                {
+                  locationId: '70600136F',
+                  chain: 'SMITHS',
+                  name: "Smith's Fuel Center",
+                  departments: [{ name: 'Fuel' }],
+                  address: { city: 'Provo', state: 'UT' },
+                },
+                {
+                  locationId: '70600137',
+                  chain: 'SMITHS',
+                  name: "Smith's Pharmacy",
+                  departments: [{ name: 'Pharmacy' }],
+                  address: { city: 'Provo', state: 'UT' },
+                },
+                {
+                  locationId: '01400390',
+                  chain: 'KROGER',
+                  name: 'Kroger',
+                  departments: [{ name: 'Grocery' }],
+                  address: { city: 'Provo', state: 'UT' },
+                },
+                {
+                  locationId: '70600136',
+                  chain: 'SMITHS',
+                  name: "Smith's",
+                  departments: [{ name: 'Grocery' }, { name: 'Pharmacy' }, { name: 'Fuel' }],
+                  address: { city: 'Provo', state: 'UT' },
+                },
+              ],
+            });
+          }
+          productRequests.push(url);
+          assert.match(url, /filter\.locationId=70600136(?:&|$)/);
+          return jsonResponse({ data: [product] });
+        }),
+      },
+    );
+
+    const kroger = result.retailers.find((offer) => offer.retailer === 'kroger');
+    assert.equal(kroger?.mode, 'live');
+    assert.equal(kroger?.regularPrice, 3.49);
+    assert.equal(kroger?.storeLabel, "Smith's · Provo, UT");
+    assert.equal(productRequests.length, 1);
+    assert.equal(productRequests.some((url) => url.includes('70600136F')), false);
+  });
+
   it('maps a Kroger promo to a sale and asks for a ZIP before calling the API', async () => {
     let locationCalls = 0;
     const onSale = {
