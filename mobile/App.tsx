@@ -27,6 +27,8 @@ import { PREVIEW_ITEMS, RestockCarts, RestockPreview } from './src/components/Re
 import { SettingsScreen } from './src/components/SettingsScreen';
 import { SharedRestockList } from './src/components/SharedRestockList';
 import { PrimaryButton, QuietButton, inputStyle, ui } from './src/components/ui';
+import { consumeAuthCallback, useAuthReturn } from './src/authCallback';
+import { authEmailRedirectTo, type AuthNotice } from './src/authRedirect';
 import { useKrogerReturn, type KrogerNotice } from './src/krogerClient';
 import { supabase } from './src/lib/supabase';
 import {
@@ -61,24 +63,39 @@ export default function App() {
   const hash = useLocationHash();
   const shareToken = shareTokenFromHash(hash);
   const kroger = useKrogerReturn();
+  const authReturn = useAuthReturn();
   const krogerNotice: KrogerNotice = kroger.message ? { text: kroger.message, ok: kroger.ok } : null;
   const fontsReady = fontsLoaded || Boolean(fontError);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setLoading(false);
-    });
+    let cancelled = false;
+    // Finish the email link before reading the saved session, so a late getSession
+    // cannot overwrite the confirmation session with the previous signed-out state.
+    consumeAuthCallback()
+      .then(async () => {
+        if (cancelled) return;
+        const { data } = await supabase.auth.getSession();
+        if (cancelled) return;
+        setSession(data.session);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
 
     const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
+      setLoading(false);
     });
 
-    return () => data.subscription.unsubscribe();
+    return () => {
+      cancelled = true;
+      data.subscription.unsubscribe();
+    };
   }, []);
 
   let screen = <ActivityIndicator color={colors.primary} style={styles.centered} />;
-  if (fontsReady && kroger.pending) {
+  if (fontsReady && (kroger.pending || authReturn.pending)) {
     screen = <ActivityIndicator color={colors.primary} style={styles.centered} />;
   } else if (fontsReady && shareToken) {
     screen = (
@@ -96,13 +113,14 @@ export default function App() {
   } else if (fontsReady && !loading) {
     screen = session ? (
       <PantryScreen
+        authNotice={authReturn.notice?.ok ? authReturn.notice : null}
         email={session.user.email ?? ''}
         krogerNotice={krogerNotice}
         krogerRefresh={kroger.refresh}
         startOnShopping={kroger.ok}
       />
     ) : (
-      <AuthScreen />
+      <AuthScreen notice={authReturn.notice} />
     );
   }
 
@@ -114,7 +132,7 @@ export default function App() {
   );
 }
 
-function AuthScreen() {
+function AuthScreen({ notice }: { notice: AuthNotice }) {
   const [isSigningUp, setIsSigningUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -128,7 +146,11 @@ function AuthScreen() {
 
     setBusy(true);
     const result = isSigningUp
-      ? await supabase.auth.signUp({ email: email.trim(), password })
+      ? await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: { emailRedirectTo: authEmailRedirectTo() },
+        })
       : await supabase.auth.signInWithPassword({ email: email.trim(), password });
     setBusy(false);
 
@@ -150,6 +172,11 @@ function AuthScreen() {
         <Text style={styles.authSubtitle}>Keep track of what you have and what you need.</Text>
       </View>
       <View style={ui.card}>
+        {notice ? (
+          <Text accessibilityRole="alert" style={notice.ok ? styles.authBannerOk : styles.authBannerBad} testID="auth-callback-notice">
+            {notice.text}
+          </Text>
+        ) : null}
         <Text style={styles.sheetTitle}>{isSigningUp ? 'Create your account' : 'Welcome back'}</Text>
         <Text style={ui.fieldLabel}>Email</Text>
         <TextInput
@@ -316,12 +343,14 @@ function PantryScreen({
   startOnShopping,
   krogerNotice,
   krogerRefresh,
+  authNotice = null,
   demo = false,
 }: {
   email: string;
   startOnShopping: boolean;
   krogerNotice: KrogerNotice;
   krogerRefresh: number;
+  authNotice?: AuthNotice;
   /** Sample items already used by the restock preview. Nothing is saved. */
   demo?: boolean;
 }) {
@@ -619,6 +648,11 @@ function PantryScreen({
       syncing={syncing}
       tab={tab}
     >
+      {authNotice ? (
+        <Text accessibilityRole="alert" style={[styles.authBannerOk, styles.authBannerPage]} testID="auth-callback-notice">
+          {authNotice.text}
+        </Text>
+      ) : null}
       {tab !== 'shopping' && krogerNotice ? (
         <Text accessibilityRole="alert" style={krogerNotice.ok ? styles.noticeOk : styles.noticeBad}>
           {krogerNotice.text}
@@ -1159,6 +1193,26 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceVariant,
     borderRadius: radius.card,
     color: colors.onSurfaceVariant,
+    marginBottom: space.md,
+    padding: space.md,
+  },
+  authBannerOk: {
+    ...textType.bodyMd,
+    backgroundColor: colors.surfaceVariant,
+    borderRadius: radius.card,
+    color: colors.onSurface,
+    marginBottom: space.md,
+    padding: space.md,
+  },
+  authBannerPage: {
+    marginHorizontal: space.page,
+    marginTop: space.sm,
+  },
+  authBannerBad: {
+    ...textType.bodyMd,
+    backgroundColor: colors.errorContainer,
+    borderRadius: radius.card,
+    color: colors.onErrorContainer,
     marginBottom: space.md,
     padding: space.md,
   },

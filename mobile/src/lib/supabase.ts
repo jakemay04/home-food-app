@@ -10,11 +10,15 @@ if (!supabaseUrl || !supabaseKey) {
 }
 
 // AsyncStorage keeps the sign-in session between app launches.
+// Email confirmation is applied in authCallback.ts. detectSessionInUrl stays off so a
+// Kroger return's ?code= is not exchanged as a Supabase session. Implicit flow puts the
+// confirmation tokens in the URL hash, so the link still works when mail opens another browser.
 export const supabase = createClient(supabaseUrl, supabaseKey, {
   auth: {
     storage: AsyncStorage,
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: false,
+    flowType: 'implicit',
   },
 });

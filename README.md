@@ -88,6 +88,37 @@ node --experimental-strip-types shared/prices/dev-server.ts
 
 That process binds to `127.0.0.1` and does not check sign-in. Point the app at it with `EXPO_PUBLIC_PRICE_LOOKUP_URL` in `mobile/.env` only on your machine.
 
+### Email confirmation
+
+Create account sends Supabase an `emailRedirectTo`. On the web that is the current origin when it is this app: `https://home-food-app.pmjdmay.workers.dev/`, a Cloudflare preview host for this worker (`https://<name>-home-food-app.pmjdmay.workers.dev/` or `https://<name>.home-food-app.pmjdmay.workers.dev/`), or `http://localhost:<port>/` and `http://127.0.0.1:<port>/` while the app itself is running there. A native build has no deep link, so those emails use the deployed site. The address is never a hardcoded localhost in a deployed build.
+
+The app reads the return itself. A hash with `access_token` and `refresh_token` signs the person in. A hash or query with `error` / `error_description` shows that the link expired or could not be confirmed. A `?code=` without `state` is exchanged as a Supabase email code. A Kroger return (`?code=` or `?error=` together with `state`) and a shared list (`#restock/...`) are not treated as email links.
+
+Supabase ignores `emailRedirectTo` when it is not allowed and falls back to the Site URL. This repo has no `supabase/config.toml`. The hosted project is `fbwsnghdiwwspvgtinim`. In the dashboard, open Authentication → URL Configuration and set:
+
+Site URL (no trailing slash; this is also the fallback):
+
+```
+https://home-food-app.pmjdmay.workers.dev
+```
+
+Redirect URLs, one entry each. `*` does not match `.` or `/`. `**` matches the rest of the path. Add a trailing slash on exact origins.
+
+```
+https://home-food-app.pmjdmay.workers.dev/
+https://home-food-app.pmjdmay.workers.dev/**
+https://*-home-food-app.pmjdmay.workers.dev/**
+https://*.home-food-app.pmjdmay.workers.dev/**
+http://localhost:8081/**
+http://127.0.0.1:8081/**
+http://localhost:*/**
+http://127.0.0.1:*/**
+```
+
+The same host as the Site URL is accepted for any path, so the production redirect works once the Site URL is the deployed site. Preview hosts and localhost still need the redirect list. If a preview hostname has a dot in the name before `-home-food-app`, add that exact origin with a trailing slash. Do not use `**` in the hostname: it can match a different site.
+
+Leave the Confirm signup template on the default `{{ .ConfirmationURL }}` link. A custom template that only uses `{{ .SiteURL }}` ignores `emailRedirectTo`. There is no password-reset, magic-link, or resend screen in the app. No SQL change is required.
+
 ### Checks
 
 From `mobile/`:
@@ -101,5 +132,5 @@ From the repo root, using that TypeScript install:
 
 ```bash
 mobile/node_modules/.bin/tsc -p supabase/functions/tsconfig.json
-node --experimental-strip-types --test shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts shared/prices/restock.test.ts shared/prices/krogerCart.test.ts
+node --experimental-strip-types --test shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts shared/prices/restock.test.ts shared/prices/krogerCart.test.ts mobile/src/authRedirect.test.ts
 ```
