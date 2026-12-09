@@ -19,7 +19,7 @@ import {
 import { normalizeLowStockDefault, writeDefaultLowStock } from '../preferences';
 import { colors, radius, space, type } from '../theme';
 import { Icon } from './Icon';
-import { PrimaryButton, QuietButton, ui } from './ui';
+import { DangerButton, OutlineButton, PrimaryButton, QuietButton, stepperUi, ui } from './ui';
 
 export function SettingsScreen({
   email,
@@ -167,28 +167,26 @@ export function SettingsScreen({
 
       <Text style={styles.section}>Pantry defaults</Text>
       <View style={ui.card}>
-        <View style={styles.split}>
-          <View style={styles.splitText}>
-            <Text style={styles.rowTitle}>Default low-stock alert</Text>
-            <Text style={styles.muted}>New items start at this number. Blank on an item still means 1.</Text>
-          </View>
-          <View accessibilityLabel="Default low-stock threshold" style={styles.stepper}>
+        <View style={styles.defaultBlock}>
+          <Text style={styles.rowTitle}>Default low-stock alert</Text>
+          <Text style={styles.muted}>New items start at this number. Blank on an item still means 1.</Text>
+          <View accessibilityLabel="Default low-stock threshold" style={stepperUi.stepper}>
             <Pressable
               accessibilityLabel="Decrease default low-stock alert"
               accessibilityRole="button"
               onPress={() => stepLowStock(-1)}
-              style={styles.step}
+              style={stepperUi.step}
             >
-              <Icon color={colors.onSurface} name="remove" size={18} />
+              <Icon color={colors.primary} name="remove" size={20} />
             </Pressable>
-            <Text style={styles.stepValue}>{defaultLowStock}</Text>
+            <Text style={stepperUi.value}>{defaultLowStock}</Text>
             <Pressable
               accessibilityLabel="Increase default low-stock alert"
               accessibilityRole="button"
               onPress={() => stepLowStock(1)}
-              style={[styles.step, styles.stepPlus]}
+              style={[stepperUi.step, stepperUi.stepPlus]}
             >
-              <Icon color={colors.onPrimary} name="add" size={18} />
+              <Icon color={colors.onPrimary} name="add" size={20} />
             </Pressable>
           </View>
         </View>
@@ -197,9 +195,7 @@ export function SettingsScreen({
             <Text style={styles.rowTitle}>Monthly grocery budget</Text>
             <Text style={styles.muted}>Counted on Shopping from carts you mark as bought.</Text>
           </View>
-          <Pressable accessibilityRole="button" onPress={onOpenShopping} style={styles.linkHit}>
-            <Text style={styles.link}>Open</Text>
-          </Pressable>
+          <OutlineButton label="Open" onPress={onOpenShopping} style={styles.openBudget} />
         </View>
       </View>
 
@@ -225,12 +221,8 @@ export function SettingsScreen({
               Sending items to your Kroger cart pauses until you sign in again. Price lookups keep using the app price key.
             </Text>
             <View style={styles.dialogActions}>
-              <Pressable accessibilityRole="button" onPress={() => setConfirmDisconnect(false)} style={styles.dialogCancel}>
-                <Text style={styles.dialogCancelLabel}>Cancel</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => void disconnect()} style={styles.dialogDanger}>
-                <Text style={styles.dialogDangerLabel}>Disconnect</Text>
-              </Pressable>
+              <OutlineButton label="Cancel" onPress={() => setConfirmDisconnect(false)} style={styles.dialogAction} />
+              <DangerButton label="Disconnect" onPress={() => void disconnect()} style={styles.dialogAction} />
             </View>
           </View>
         </View>
@@ -249,7 +241,7 @@ const styles = StyleSheet.create({
     marginBottom: space.md,
     padding: space.md,
   },
-  content: { padding: space.page, paddingBottom: space.section },
+  content: { padding: space.page, paddingBottom: 96 },
   identity: { alignItems: 'center', flexDirection: 'row', gap: space.md, marginBottom: space.md },
   avatar: {
     alignItems: 'center',
@@ -275,7 +267,8 @@ const styles = StyleSheet.create({
   section: { ...type.titleLg, color: colors.onSurface, marginBottom: space.sm, marginTop: space.sm },
   rowTitle: { ...type.titleMd, color: colors.onSurface },
   connected: { ...type.titleMd, color: colors.onSurface, marginTop: 4 },
-  split: { alignItems: 'center', flexDirection: 'row', gap: space.md, marginBottom: space.lg },
+  defaultBlock: { gap: space.xs, marginBottom: space.lg },
+  split: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: space.md, marginBottom: space.lg },
   splitText: { flex: 1, minWidth: 0 },
   stepper: {
     alignItems: 'center',
@@ -299,9 +292,16 @@ const styles = StyleSheet.create({
   },
   stepPlus: { backgroundColor: colors.primary, borderColor: colors.primary },
   stepValue: { ...type.monoMd, color: colors.onSurface, minWidth: 28, textAlign: 'center' },
-  budgetRow: { alignItems: 'center', borderTopColor: colors.outlineVariant, borderTopWidth: 1, flexDirection: 'row', gap: space.md, paddingTop: space.md },
-  linkHit: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
-  link: { ...type.labelLg, color: colors.primary },
+  budgetRow: {
+    alignItems: 'center',
+    borderTopColor: colors.outlineVariant,
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.md,
+    paddingTop: space.md,
+  },
+  openBudget: { alignSelf: 'center', paddingHorizontal: 16 },
   disconnect: {
     alignItems: 'center',
     backgroundColor: colors.errorContainer,
@@ -331,19 +331,6 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   dialogTitle: { ...type.titleLg, color: colors.onSurface, marginBottom: space.sm },
-  dialogActions: { flexDirection: 'row', gap: space.sm, justifyContent: 'flex-end', marginTop: space.sm },
-  dialogCancel: {
-    backgroundColor: colors.surfaceContainerLow,
-    borderRadius: radius.control,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  dialogCancelLabel: { ...type.labelLg, color: colors.onSurface },
-  dialogDanger: {
-    backgroundColor: colors.error,
-    borderRadius: radius.control,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  dialogDangerLabel: { ...type.labelLg, color: colors.onError },
+  dialogActions: { flexDirection: 'row', gap: space.sm, marginTop: space.md },
+  dialogAction: { flex: 1 },
 });

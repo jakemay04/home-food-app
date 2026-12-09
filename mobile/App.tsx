@@ -26,7 +26,7 @@ import { ItemPrices, PriceCompare, ProductMatch } from './src/components/PriceCo
 import { PREVIEW_ITEMS, RestockCarts, RestockPreview } from './src/components/RestockCarts';
 import { SettingsScreen } from './src/components/SettingsScreen';
 import { SharedRestockList } from './src/components/SharedRestockList';
-import { PrimaryButton, QuietButton, inputStyle, ui } from './src/components/ui';
+import { IconButton, OutlineButton, PrimaryButton, QuietButton, inputStyle, stepperUi, ui } from './src/components/ui';
 import { consumeAuthCallback, useAuthReturn } from './src/authCallback';
 import { authEmailRedirectTo, type AuthNotice } from './src/authRedirect';
 import { useKrogerReturn, type KrogerNotice } from './src/krogerClient';
@@ -285,15 +285,7 @@ function EditItemModal({
                 {item.name}
               </Text>
             </View>
-            <Pressable
-              accessibilityLabel="Close"
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={onClose}
-              style={styles.iconButton}
-            >
-              <Icon color={colors.onSurface} name="close" size={20} />
-            </Pressable>
+            <IconButton accessibilityLabel="Close" disabled={busy} name="close" onPress={onClose} />
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetScroll}>
             <BarcodeEntry
@@ -659,9 +651,11 @@ function PantryScreen({
         </Text>
       ) : null}
       {tab === 'shopping' && demo ? (
-        <Text style={styles.demoShopping}>
-          Sample carts, prices, and the Kroger controls are on the restock preview. This screen keeps the sample pantry list.
-        </Text>
+        <View style={styles.demoCard}>
+          <Text style={styles.demoShopping}>
+            Sample carts, prices, and the Kroger controls are on the restock preview. This screen keeps the sample pantry list.
+          </Text>
+        </View>
       ) : null}
       {tab === 'shopping' && !demo ? (
         <RestockCarts
@@ -732,15 +726,11 @@ function PantryScreen({
                     <Text style={styles.kicker}>Needs restock</Text>
                     <Text style={styles.heroRestock}>{restockCount === 1 ? '1 item' : `${restockCount} items`}</Text>
                   </View>
-                  <Pressable accessibilityRole="button" onPress={() => openAdd('manual')}>
-                    <Text style={styles.manualLink}>+ Add manually</Text>
-                  </Pressable>
+                  <OutlineButton icon="add" label="Add manually" onPress={() => openAdd('manual')} style={styles.manualButton} />
                 </View>
               </View>
               <View style={styles.searchWrap}>
-                <View pointerEvents="none" style={styles.searchIcon}>
-                  <Icon color={colors.onSurfaceVariant} name="search" size={20} />
-                </View>
+                <Icon color={colors.onSurfaceVariant} name="search" size={20} />
                 <TextInput
                   accessibilityLabel="Search pantry items"
                   autoCapitalize="none"
@@ -822,15 +812,7 @@ function PantryScreen({
                   <Text style={styles.sheetTitle}>Add to pantry</Text>
                   <Text style={styles.sheetSubtitle}>Scan a barcode or enter item details.</Text>
                 </View>
-                <Pressable
-                  accessibilityLabel="Close"
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => setAddOpen(false)}
-                  style={styles.iconButton}
-                >
-                  <Icon color={colors.onSurface} name="close" size={20} />
-                </Pressable>
+                <IconButton accessibilityLabel="Close" disabled={busy} name="close" onPress={() => setAddOpen(false)} />
               </View>
               <View accessibilityRole="tablist" style={styles.segment}>
                 <Pressable
@@ -961,44 +943,40 @@ function PantryCard({
       <View accessibilityElementsHidden style={styles.meter}>
         <View style={[styles.meterFill, { backgroundColor: barColor, width: `${pct}%` }]} />
       </View>
+      <ItemPrices barcode={item.barcode} key={`${item.barcode ?? item.name}-${priceRefresh}`} name={item.name} zip={zip} />
       <View style={styles.itemFoot}>
-        <View style={styles.itemStock}>
-          <ItemPrices
-            barcode={item.barcode}
-            key={`${item.barcode ?? item.name}-${priceRefresh}`}
-            name={item.name}
-            zip={zip}
-          />
-          <Text style={styles.qtyLeft}>{amount} left</Text>
-        </View>
-        <View accessibilityLabel={`Quantity for ${item.name}`} style={styles.stepper}>
+        <Text style={styles.qtyLeft}>{amount} left</Text>
+        <View accessibilityLabel={`Quantity for ${item.name}`} style={stepperUi.stepper}>
           <Pressable
             accessibilityLabel={`Decrease quantity for ${item.name}`}
             accessibilityRole="button"
             disabled={Number(item.quantity) <= 0}
             onPress={() => onAdjust(item.id, -1)}
-            style={[styles.step, Number(item.quantity) <= 0 && ui.disabled]}
+            style={[stepperUi.step, Number(item.quantity) <= 0 && ui.disabled]}
           >
-            <Icon color={colors.onSurface} name="remove" size={18} />
+            <Icon color={colors.primary} name="remove" size={20} />
           </Pressable>
-          <Text style={styles.stepValue}>{quantityToInput(item.quantity)}</Text>
+          <Text style={stepperUi.value}>{quantityToInput(item.quantity)}</Text>
           <Pressable
             accessibilityLabel={`Increase quantity for ${item.name}`}
             accessibilityRole="button"
             onPress={() => onAdjust(item.id, 1)}
-            style={[styles.step, styles.stepPlus]}
+            style={[stepperUi.step, stepperUi.stepPlus]}
           >
-            <Icon color={colors.onPrimary} name="add" size={18} />
+            <Icon color={colors.onPrimary} name="add" size={20} />
           </Pressable>
         </View>
       </View>
       <View style={styles.itemActions}>
-        <Pressable accessibilityLabel={`Edit ${item.name}`} accessibilityRole="button" onPress={onEdit}>
-          <Text style={styles.editLabel}>Edit</Text>
-        </Pressable>
-        <Pressable accessibilityLabel={`Remove ${item.name}`} accessibilityRole="button" onPress={onRemove}>
-          <Text style={styles.removeLabel}>Remove</Text>
-        </Pressable>
+        <OutlineButton accessibilityLabel={`Edit ${item.name}`} icon="edit" label="Edit" onPress={onEdit} style={styles.itemAction} />
+        <OutlineButton
+          accessibilityLabel={`Remove ${item.name}`}
+          icon="delete"
+          label="Remove"
+          onPress={onRemove}
+          style={styles.itemAction}
+          tone="error"
+        />
       </View>
     </View>
   );
@@ -1045,7 +1023,7 @@ const styles = StyleSheet.create({
   authTitle: { ...textType.displayLgMobile, color: colors.onSurface },
   authSubtitle: { ...textType.bodyLg, color: colors.onSurfaceVariant, marginTop: space.sm },
   list: { flex: 1, overflow: 'hidden' },
-  listContent: { paddingBottom: 128, paddingHorizontal: space.page },
+  listContent: { paddingBottom: 160, paddingHorizontal: space.page },
   listHeader: { paddingTop: space.lg },
   heroTop: { alignItems: 'flex-start', flexDirection: 'row', justifyContent: 'space-between', gap: space.sm },
   kicker: { ...textType.labelMd, color: colors.onSurfaceVariant },
@@ -1058,30 +1036,47 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
     flexDirection: 'row',
     gap: 4,
+    minHeight: 44,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
   },
   lowChipOk: { backgroundColor: colors.surfaceVariant },
   lowChipLabel: { ...textType.labelMd, color: colors.onErrorContainer },
   lowChipLabelOk: { color: colors.onSurfaceVariant },
   heroFoot: {
-    alignItems: 'flex-end',
+    alignItems: 'center',
     borderTopColor: colors.outlineVariant,
     borderTopWidth: 1,
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.sm,
     justifyContent: 'space-between',
     marginTop: space.md,
     paddingTop: space.md,
   },
   heroRestock: { ...textType.monoMd, color: colors.primary, marginTop: 2 },
-  manualLink: { ...textType.labelMd, color: colors.primary, textDecorationLine: 'underline' },
-  searchWrap: { marginBottom: space.sm, position: 'relative' },
-  searchIcon: { left: 12, position: 'absolute', top: 12, zIndex: 1 },
+  manualButton: { alignSelf: 'center', paddingHorizontal: 12 },
+  searchWrap: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: space.sm,
+    marginBottom: space.sm,
+    minHeight: 48,
+    paddingHorizontal: 12,
+  },
   searchInput: {
     ...inputStyle,
-    backgroundColor: colors.surfaceContainerLowest,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    flex: 1,
     marginBottom: 0,
-    paddingLeft: 40,
+    minHeight: 46,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
   },
   filters: { gap: space.sm, paddingBottom: space.md },
   chip: {
@@ -1089,6 +1084,7 @@ const styles = StyleSheet.create({
     borderColor: colors.outlineVariant,
     borderRadius: radius.full,
     borderWidth: 1,
+    minHeight: 44,
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
@@ -1146,9 +1142,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   meterFill: { borderRadius: radius.full, height: 6 },
-  itemFoot: { alignItems: 'center', flexDirection: 'row', gap: space.sm, justifyContent: 'space-between' },
-  itemStock: { flex: 1, minWidth: 0 },
-  qtyLeft: { ...textType.monoSm, color: colors.onSurfaceVariant, marginTop: 2 },
+  itemFoot: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, justifyContent: 'space-between' },
+  qtyLeft: { ...textType.monoMd, color: colors.onSurface },
   stepper: {
     alignItems: 'center',
     backgroundColor: colors.surfaceContainerLow,
@@ -1171,9 +1166,8 @@ const styles = StyleSheet.create({
   },
   stepPlus: { backgroundColor: colors.primary, borderColor: colors.primary },
   stepValue: { ...textType.monoMd, color: colors.onSurface, minWidth: 24, textAlign: 'center' },
-  itemActions: { flexDirection: 'row', gap: space.lg },
-  editLabel: { ...textType.labelMd, color: colors.primary },
-  removeLabel: { ...textType.labelMd, color: colors.error },
+  itemActions: { flexDirection: 'row', gap: space.sm },
+  itemAction: { flex: 1 },
   fab: {
     alignItems: 'center',
     backgroundColor: colors.primary,
@@ -1183,6 +1177,7 @@ const styles = StyleSheet.create({
     bottom: 16,
     flexDirection: 'row',
     gap: space.sm,
+    minHeight: 48,
     paddingHorizontal: 16,
     paddingVertical: 12,
     position: 'absolute',
@@ -1224,23 +1219,32 @@ const styles = StyleSheet.create({
   noticeOk: {
     ...textType.bodySm,
     backgroundColor: colors.surfaceVariant,
+    borderRadius: radius.card,
     color: colors.onSurfaceVariant,
     marginHorizontal: space.page,
     marginTop: space.sm,
-    padding: space.sm,
+    padding: space.md,
+  },
+  demoCard: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    margin: space.page,
+    padding: space.lg,
   },
   demoShopping: {
     ...textType.bodyMd,
     color: colors.onSurfaceVariant,
-    padding: space.page,
   },
   noticeBad: {
     ...textType.bodySm,
     backgroundColor: colors.errorContainer,
+    borderRadius: radius.card,
     color: colors.onErrorContainer,
     marginHorizontal: space.page,
     marginTop: space.sm,
-    padding: space.sm,
+    padding: space.md,
   },
   sheetBackdrop: {
     backgroundColor: 'rgba(49, 48, 45, 0.5)',
@@ -1269,7 +1273,7 @@ const styles = StyleSheet.create({
     marginBottom: space.md,
     width: 36,
   },
-  sheetHeader: { alignItems: 'flex-start', flexDirection: 'row', gap: space.md, marginBottom: space.md },
+  sheetHeader: { alignItems: 'center', flexDirection: 'row', gap: space.md, marginBottom: space.md },
   sheetTitles: { flex: 1, minWidth: 0 },
   sheetTitle: { ...textType.titleLg, color: colors.onSurface },
   sheetSubtitle: { ...textType.bodySm, color: colors.onSurfaceVariant, marginTop: 2 },
@@ -1298,7 +1302,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 4,
     justifyContent: 'center',
-    minHeight: 40,
+    minHeight: 44,
     paddingHorizontal: 8,
   },
   segmentOn: { backgroundColor: colors.primary },

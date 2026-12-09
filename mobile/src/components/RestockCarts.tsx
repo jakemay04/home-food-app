@@ -36,6 +36,7 @@ import {
   suggestedRestockQuantity,
   totalLabel,
   unpricedLabel,
+  type ActiveBudgetCart,
   type PriceQuote,
   type SharePayload,
   type SnapshotLine,
@@ -47,6 +48,7 @@ import { colors, radius, space, type as textType } from '../theme';
 import { AppShell, type AppTab } from './AppChrome';
 import { Icon } from './Icon';
 import { KrogerCartPanel } from './KrogerCartPanel';
+import { BackButton, DangerButton, IconButton, LinkButton, OutlineButton, PrimaryButton, stepperUi } from './ui';
 import { rememberShare } from './SharedRestockList';
 import { supabase } from '../lib/supabase';
 
@@ -273,15 +275,16 @@ function RestockCartsView({
 
   const suggestion = suggestionLines(pantryItems, removed, added, quantities);
 
-  async function saveBudget() {
+  async function saveBudget(): Promise<boolean> {
     const amount = parseBudgetAmount(budgetText);
     if (amount == null) {
       setFormError('Enter a monthly budget of zero or more.');
-      return;
+      return false;
     }
     setFormError('');
     const saved = await controller.saveBudget(amount);
     if (saved) setBudgetDraft(null);
+    return saved;
   }
 
   if (controller.loading) {
@@ -297,6 +300,7 @@ function RestockCartsView({
         boughtAt={cart?.boughtAt ?? null}
         busy={controller.busy}
         budget={controller.budget}
+        budgetText={budgetText}
         boughtCarts={controller.carts}
         canDelete={visibleScreen.kind === 'cart'}
         canMarkBought={visibleScreen.kind === 'cart'}
@@ -324,6 +328,9 @@ function RestockCartsView({
           setFormError('');
           setScreen({ kind: 'list' });
         }}
+        onBudgetText={setBudgetDraft}
+        onCancelBudget={() => setBudgetDraft(null)}
+        onSaveBudget={saveBudget}
         onClearBought={cart?.boughtAt ? () => controller.clearBought(cart.id) : undefined}
         onDelete={cart ? () => controller.deleteCart(cart.id) : undefined}
         onMarkBought={
@@ -402,11 +409,13 @@ function RestockCartsView({
           {formError}
         </Text>
       ) : null}
-      <BudgetEditor
+      <BudgetStatusBar
         budget={controller.budget}
         busy={controller.busy}
+        carts={controller.carts}
+        onCancel={() => setBudgetDraft(null)}
         onChange={setBudgetDraft}
-        onSave={() => void saveBudget()}
+        onSave={saveBudget}
         text={budgetText}
       />
       <SuggestionSummary
@@ -502,35 +511,134 @@ function draftLines(lines: EditorLine[]): DraftLine[] | null {
   return draft;
 }
 
-function BudgetEditor({
+function BudgetStatusBar({
   text,
   budget,
+  carts,
   busy,
+  active = null,
   onChange,
   onSave,
+  onCancel,
 }: {
   text: string;
   budget: number | null;
+  carts: SavedCart[];
   busy: boolean;
+  active?: ActiveBudgetCart | null;
   onChange: (value: string) => void;
-  onSave: () => void;
+  onSave: () => Promise<boolean>;
+  onCancel: () => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const view = describeBudget({
+    monthlyBudget: budget,
+    bought: carts.map(budgetCart),
+    active,
+  });
+  const parts = budget == null ? null : budgetTrack(budget, view.spent);
+  const extra = view.lines.filter(
+    (line) =>
+      !line.startsWith('Spent this month:') &&
+      !line.startsWith('Remaining:') &&
+      !line.startsWith('Over budget by') &&
+      line !== 'No monthly budget yet.',
+  );
+  const caption = extra.length > 0 ? extra.join(' ') : 'Only live Kroger prices count as spending.';
+  const summary =
+    budget == null
+      ? 'No monthly budget set.'
+      : view.over && view.remaining != null
+        ? `Spent ${money(view.spent)} of ${money(budget)}. Over by ${money(Math.abs(view.remaining))}.`
+        : `Spent ${money(view.spent)} of ${money(budget)}. ${money(view.remaining ?? 0)} left.`;
+
+  async function save() {
+    const ok = await onSave();
+    if (ok) setEditing(false);
+  }
+
+  function cancel() {
+    onCancel();
+    setEditing(false);
+  }
+
   return (
-    <View style={styles.card} testID="budget-card">
-      <Text style={styles.fieldLabel}>Monthly budget</Text>
-      <Text style={styles.budgetFigure}>{budget == null ? 'Not set' : `$${budget.toFixed(2)}`}</Text>
-      <TextInput
-        accessibilityLabel="Monthly grocery budget"
-        keyboardType="decimal-pad"
-        onChangeText={onChange}
-        placeholder="Dollars"
-        placeholderTextColor={colors.outline}
-        style={styles.budgetField}
-        value={text}
-      />
-      <PrimaryButton disabled={busy} label={busy ? 'Saving…' : 'Save budget'} onPress={onSave} />
+    <View style={[styles.card, styles.budgetCard, view.over && styles.budgetCardOver]} testID="budget-card">
+      <View style={styles.split}>
+        <Text style={styles.budgetTitle}>Monthly budget</Text>
+        {budget != null && !editing ? (
+          <OutlineButton label="Edit" onPress={() => setEditing(true)} style={styles.budgetEdit} />
+        ) : null}
+      </View>
+      {budget == null ? (
+        <Text style={styles.budgetEmpty}>No monthly budget yet.</Text>
+      ) : (
+        <View style={styles.budgetFigures}>
+          <Text style={[styles.budgetSpent, view.over && styles.budgetOverText]}>{money(view.spent)} spent</Text>
+          <Text style={styles.budgetCap}>of {money(budget)}</Text>
+        </View>
+      )}
+      <View
+        accessibilityLabel={summary}
+        accessibilityRole="progressbar"
+        accessibilityValue={
+          budget == null
+            ? undefined
+            : { min: 0, max: Math.max(budget, view.spent), now: view.spent, text: summary }
+        }
+        style={[styles.statusTrack, budget == null && styles.statusTrackEmpty, view.over && styles.statusTrackOver]}
+      >
+        {parts && parts.within > 0 ? <View style={[styles.statusFill, { width: `${parts.within}%` }]} /> : null}
+        {parts && parts.over > 0 ? <View style={[styles.statusFillOver, { width: `${parts.over}%` }]} /> : null}
+      </View>
+      {budget != null && view.remaining != null ? (
+        <Text style={[styles.budgetLeft, view.over && styles.budgetOverText]}>
+          {view.over ? `Over by ${money(Math.abs(view.remaining))}` : `${money(view.remaining)} left`}
+        </Text>
+      ) : null}
+      <View testID="budget-tracker">
+        <Text style={styles.budgetCaption}>{caption}</Text>
+      </View>
+      {editing ? (
+        <View style={styles.budgetEditor}>
+          <Text style={styles.fieldLabel}>Budget amount</Text>
+          <TextInput
+            accessibilityLabel="Monthly grocery budget"
+            keyboardType="decimal-pad"
+            onChangeText={onChange}
+            placeholder="Dollars"
+            placeholderTextColor={colors.outline}
+            style={styles.budgetField}
+            value={text}
+          />
+          <View style={styles.budgetActions}>
+            <OutlineButton label="Cancel" onPress={cancel} style={styles.budgetAction} />
+            <PrimaryButton
+              disabled={busy}
+              label={busy ? 'Saving…' : 'Save budget'}
+              onPress={() => void save()}
+              style={styles.budgetAction}
+            />
+          </View>
+        </View>
+      ) : null}
+      {budget == null && !editing ? <PrimaryButton label="Set budget" onPress={() => setEditing(true)} /> : null}
     </View>
   );
+}
+
+function money(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+function budgetTrack(budget: number, spent: number): { within: number; over: number } {
+  if (budget <= 0 && spent <= 0) return { within: 0, over: 0 };
+  if (budget <= 0) return { within: 0, over: 100 };
+  const cap = Math.max(budget, spent);
+  return {
+    within: (Math.min(spent, budget) / cap) * 100,
+    over: (Math.max(0, spent - budget) / cap) * 100,
+  };
 }
 
 function SuggestionSummary({
@@ -570,13 +678,10 @@ function SuggestionSummary({
           {budgetView.remaining != null && budgetView.over ? ' · over budget' : ''}
         </Text>
       </View>
-      <Pressable accessibilityRole="button" onPress={onOpen} style={styles.autoFill}>
-        <Icon color={colors.primary} name="auto_awesome" size={18} />
-        <Text style={styles.autoFillLabel}>Auto-fill</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" onPress={onReset} style={styles.textButton}>
-        <Text style={styles.textButtonLabel}>Reset</Text>
-      </Pressable>
+      <View style={styles.stapleActions}>
+        <OutlineButton icon="auto_awesome" label="Auto-fill" onPress={onOpen} style={styles.stapleAction} />
+        <OutlineButton label="Reset" onPress={onReset} style={styles.stapleAction} />
+      </View>
       <View testID="budget-summary" />
     </View>
   );
@@ -603,7 +708,13 @@ function SavedCartList({
       {!orderingReady ? (
         <Text style={styles.hint}>Cart status needs the latest database update before a cart can be marked ordered.</Text>
       ) : null}
-      {open.length === 0 ? <Text style={styles.hint}>No carts in progress.</Text> : null}
+      {open.length === 0 ? (
+        <View style={styles.emptyCart}>
+          <Icon color={colors.onSurfaceVariant} name="shopping_cart" size={28} />
+          <Text style={styles.emptyTitle}>No carts in progress</Text>
+          <Text style={styles.emptyBody}>Auto-fill low pantry items, or start an empty cart below.</Text>
+        </View>
+      ) : null}
       {open.map((cart) => (
         <CartCard cart={cart} key={cart.id} onOpen={onOpen} />
       ))}
@@ -616,8 +727,9 @@ function SavedCartList({
         value={name}
       />
       {error ? <Text style={styles.error}>{error}</Text> : null}
-      <Pressable
-        accessibilityRole="button"
+      <OutlineButton
+        icon="add"
+        label="Create empty cart"
         onPress={() => {
           const trimmed = name.trim();
           if (!trimmed || trimmed.length > 80) {
@@ -628,10 +740,7 @@ function SavedCartList({
           setName('');
           onCreate(trimmed);
         }}
-        style={styles.textButton}
-      >
-        <Text style={styles.textButtonLabel}>Create empty cart</Text>
-      </Pressable>
+      />
       {finished.length > 0 ? (
         <View style={styles.orderedSection}>
           <Text style={styles.sectionTitle}>Ordered</Text>
@@ -655,39 +764,9 @@ function CartCard({ cart, onOpen }: { cart: SavedCart; onOpen: (id: string) => v
       <Text style={[styles.statusPill, finished ? styles.statusDone : styles.statusOpen]}>
         {finished ? 'Ordered' : 'In progress'}
       </Text>
+      <Icon color={colors.primary} name="chevron_right" size={22} />
     </Pressable>
   );
-}
-
-function BudgetPill({
-  remaining,
-  liveTotal,
-  sample,
-}: {
-  remaining: number | null;
-  liveTotal: number;
-  sample: boolean;
-}) {
-  if (remaining == null) return null;
-  const left = remaining - (sample ? 0 : liveTotal);
-  const over = left < 0;
-  return (
-    <Text style={[styles.statusPill, over ? styles.statusOver : styles.statusOpen]}>
-      {over ? `+$${Math.abs(left).toFixed(2)} over` : `$${left.toFixed(2)} left`}
-    </Text>
-  );
-}
-
-function shortBudgetLine(
-  view: { remaining: number | null; over: boolean },
-  liveTotal: number,
-  sample: boolean,
-): string {
-  if (view.remaining == null) return '';
-  if (sample && liveTotal <= 0) return '';
-  const left = view.remaining - liveTotal;
-  if (left < 0) return `Over by $${Math.abs(left).toFixed(2)}.`;
-  return `$${left.toFixed(2)} left after this cart.`;
 }
 
 function cartIsClosed(cart: { boughtAt: string | null; orderedAt: string | null }): boolean {
@@ -711,12 +790,16 @@ function CartEditor({
   canMarkBought,
   canDelete,
   budget,
+  budgetText,
   boughtCarts,
   pantryItems,
   zip,
   busy,
   error,
   onBack,
+  onBudgetText,
+  onCancelBudget,
+  onSaveBudget,
   onQuantity,
   onQuantityCommit,
   onRemove,
@@ -743,12 +826,16 @@ function CartEditor({
   canMarkBought: boolean;
   canDelete: boolean;
   budget: number | null;
+  budgetText: string;
   boughtCarts: SavedCart[];
   pantryItems: PantryItem[];
   zip: string;
   busy: boolean;
   error: string;
   onBack: () => void;
+  onBudgetText: (value: string) => void;
+  onCancelBudget: () => void;
+  onSaveBudget: () => Promise<boolean>;
   onQuantity: (key: string, value: string) => void;
   onQuantityCommit?: (key: string, value: string) => void;
   onRemove: (key: string) => void;
@@ -778,12 +865,6 @@ function CartEditor({
   const priced = pricedFrom(lines, lookups.values, lookups.ready);
   const present = new Set(lines.map((line) => line.pantryItemId).filter((id): id is string => Boolean(id)));
   const choices = pantryItems.filter((item) => !present.has(item.id));
-  const budgetView = describeBudget({
-    monthlyBudget: budget,
-    bought: boughtCarts.map(budgetCart),
-    active: activeFrom(priced.rollup, boughtAt),
-  });
-  const sample = priced.quotes.some((quote) => quote.mode === 'sample');
   const storeName = priced.quotes.find((quote) => quote.storeLabel && !/sample/i.test(quote.storeLabel))?.storeLabel ?? null;
 
   async function share() {
@@ -812,9 +893,7 @@ function CartEditor({
   return (
     <ScrollView contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled" style={styles.list}>
       {header}
-      <Pressable accessibilityRole="button" onPress={onBack} style={styles.back}>
-        <Text style={styles.textButtonLabel}>Back to carts</Text>
-      </Pressable>
+      <BackButton label="Back to carts" onPress={onBack} />
       <TextInput
         accessibilityLabel="Cart name"
         editable={!readOnly && !busy}
@@ -823,7 +902,7 @@ function CartEditor({
         }}
         onChangeText={setName}
         placeholder="Cart name"
-        placeholderTextColor="#7d857e"
+        placeholderTextColor={colors.outline}
         style={styles.input}
         value={name}
       />
@@ -837,45 +916,30 @@ function CartEditor({
           {localError}
         </Text>
       ) : null}
+      <BudgetStatusBar
+        active={activeFrom(priced.rollup, boughtAt)}
+        budget={budget}
+        busy={busy}
+        carts={boughtCarts}
+        onCancel={onCancelBudget}
+        onChange={onBudgetText}
+        onSave={onSaveBudget}
+        text={budgetText}
+      />
       <View style={styles.totalCard} testID="cart-total">
-        <View style={styles.split}>
-          <View style={styles.splitText}>
-            <Text style={styles.fieldLabel}>Estimated cart total</Text>
-            <Text style={styles.totalValue}>{totalLabel(priced.rollup)}</Text>
-            <Text style={styles.muted}>
-              {lines.length} {lines.length === 1 ? 'item' : 'items'}
-              {storeName ? ` · ${storeName}` : ''}
-            </Text>
-          </View>
-          <BudgetPill liveTotal={priced.rollup.liveTotal} remaining={budgetView.remaining} sample={sample} />
-        </View>
-        {budget != null && budget > 0 ? (
-          <View style={styles.meter}>
-            <View
-              style={[
-                styles.meterFill,
-                {
-                  backgroundColor: budgetView.over ? colors.error : colors.primary,
-                  width: `${Math.min(100, Math.round((priced.rollup.liveTotal / budget) * 100))}%`,
-                },
-              ]}
-            />
-          </View>
-        ) : null}
+        <Text style={styles.fieldLabel}>Estimated cart total</Text>
+        <Text style={styles.totalValue}>{totalLabel(priced.rollup)}</Text>
+        <Text style={styles.muted}>
+          {lines.length} {lines.length === 1 ? 'item' : 'items'}
+          {storeName ? ` · ${storeName}` : ''}
+        </Text>
         {unpricedLabel(priced.rollup.unpricedCount) ? (
           <Text style={styles.muted}>{unpricedLabel(priced.rollup.unpricedCount)}</Text>
         ) : null}
         {zip.trim().length < 5 ? <Text style={styles.hint}>Add a ZIP in Settings for a nearby store.</Text> : null}
       </View>
-      <View testID="budget-tracker">
-        {shortBudgetLine(budgetView, priced.rollup.liveTotal, sample) ? (
-          <Text style={styles.hint}>{shortBudgetLine(budgetView, priced.rollup.liveTotal, sample)}</Text>
-        ) : null}
-      </View>
       {priced.rollup.pendingCount > 0 ? (
-        <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)}>
-          <Text style={styles.textButtonLabel}>Prices are still loading</Text>
-        </Pressable>
+        <OutlineButton icon="sync" label="Prices are still loading" onPress={() => setAttempt((value) => value + 1)} style={styles.actionGap} />
       ) : null}
       {!canSaveNew && !orderedAt ? (
         <KrogerCartPanel
@@ -916,22 +980,24 @@ function CartEditor({
           />
         );
       })}
-      {lines.length === 0 ? <Text style={styles.hint}>This cart is empty. Add a pantry item below.</Text> : null}
+      {lines.length === 0 ? (
+        <Text style={styles.hint}>{readOnly ? 'This cart is empty.' : 'This cart is empty. Add a pantry item below.'}</Text>
+      ) : null}
       {!readOnly ? (
         <View style={styles.card}>
-          <Pressable accessibilityRole="button" onPress={() => setAdding((value) => !value)}>
-            <Text style={styles.textButtonLabel}>{adding ? 'Hide pantry items' : 'Add a pantry item'}</Text>
-          </Pressable>
+          <OutlineButton
+            icon={adding ? 'expand_less' : 'add'}
+            label={adding ? 'Hide pantry items' : 'Add a pantry item'}
+            onPress={() => setAdding((value) => !value)}
+          />
           {adding
             ? choices.map((item) => (
-                <Pressable
-                  accessibilityRole="button"
-                  key={item.id}
-                  onPress={() => onAdd(item)}
-                  style={styles.compactRow}
-                >
-                  <Text style={styles.itemName}>{item.name}</Text>
-                  <Text style={styles.muted}>{haveLabel(item)}</Text>
+                <Pressable accessibilityRole="button" key={item.id} onPress={() => onAdd(item)} style={styles.addChoice}>
+                  <View style={styles.splitText}>
+                    <Text style={styles.itemName}>{item.name}</Text>
+                    <Text style={styles.muted}>{haveLabel(item)}</Text>
+                  </View>
+                  <Icon color={colors.primary} name="add_circle" size={22} />
                 </Pressable>
               ))
             : null}
@@ -945,23 +1011,28 @@ function CartEditor({
         {shareUrl ? (
           <>
             <TextInput accessibilityLabel="Restock list link" editable={false} multiline style={styles.linkField} value={shareUrl} />
-            <Pressable
-              accessibilityRole="button"
+            <OutlineButton
+              icon={copied ? 'check' : 'content_copy'}
+              label={copied ? 'Copied' : 'Copy link'}
               onPress={() => void copyText(shareUrl).then((ok) => setCopied(ok))}
-              style={styles.textButton}
-            >
-              <Text style={styles.textButtonLabel}>{copied ? 'Copied' : 'Copy link'}</Text>
-            </Pressable>
+              style={styles.actionGap}
+            />
           </>
         ) : null}
       </View>
       {canSaveNew && onSaveNew ? (
-        <PrimaryButton disabled={busy || lines.length === 0} label="Save cart" onPress={() => void onSaveNew(name.trim() || defaultCartName())} />
+        <PrimaryButton
+          disabled={busy || lines.length === 0}
+          label="Save cart"
+          onPress={() => void onSaveNew(name.trim() || defaultCartName())}
+          style={styles.actionGap}
+        />
       ) : null}
       {onMarkOrdered && !orderedAt && !canSaveNew ? (
-        <Pressable
-          accessibilityRole="button"
+        <OutlineButton
           disabled={busy || lines.length === 0 || !orderingReady}
+          icon="check"
+          label={orderingReady ? 'Mark ordered' : 'Ordering needs a database update'}
           onPress={() => {
             const draft = draftLines(lines);
             if (!draft) {
@@ -970,10 +1041,8 @@ function CartEditor({
             }
             void onMarkOrdered(draft);
           }}
-          style={styles.textButton}
-        >
-          <Text style={styles.textButtonLabel}>{orderingReady ? 'Mark ordered' : 'Ordering needs a database update'}</Text>
-        </Pressable>
+          style={styles.actionGap}
+        />
       ) : null}
       {canMarkBought && onMarkBought && !readOnly && !orderedAt ? (
         confirm === 'buy' ? (
@@ -995,18 +1064,14 @@ function CartEditor({
             />
           </View>
         ) : (
-          <PrimaryButton disabled={busy || lines.length === 0} label="Mark as bought" onPress={() => setConfirm('buy')} />
+          <PrimaryButton disabled={busy || lines.length === 0} label="Mark as bought" onPress={() => setConfirm('buy')} style={styles.actionGap} />
         )
       ) : null}
       {canDelete && onDelete && !orderedAt ? (
         confirm === 'delete' ? (
-          <Pressable accessibilityRole="button" onPress={() => void onDelete()} style={styles.textButton}>
-            <Text style={styles.removeLabel}>Confirm delete</Text>
-          </Pressable>
+          <DangerButton label="Confirm delete" onPress={() => void onDelete()} style={styles.actionGap} />
         ) : (
-          <Pressable accessibilityRole="button" onPress={() => setConfirm('delete')} style={styles.textButton}>
-            <Text style={styles.removeLabel}>Delete cart</Text>
-          </Pressable>
+          <OutlineButton icon="delete" label="Delete cart" onPress={() => setConfirm('delete')} style={styles.actionGap} tone="error" />
         )
       ) : null}
     </ScrollView>
@@ -1034,80 +1099,76 @@ function CartLine({
   const link = krogerDestination({ productUrl: quote.productUrl, barcode: line.barcode, name: line.name });
   return (
     <View style={styles.itemCard}>
-      <View style={styles.split}>
+      <View style={styles.lineHead}>
         <View style={styles.splitText}>
           <Text style={styles.itemName}>{line.name}</Text>
           {line.haveLabel ? <Text style={styles.muted}>{line.haveLabel}</Text> : null}
         </View>
-        {readOnly ? null : (
-          <Pressable accessibilityLabel={`Remove ${line.name}`} accessibilityRole="button" onPress={() => onRemove(line.key)}>
-            <Icon color={colors.onSurfaceVariant} name="delete" size={20} />
-          </Pressable>
-        )}
-      </View>
-      {quote.pending ? <ActivityIndicator color={colors.primary} style={styles.inlineLoader} /> : null}
-      <View style={styles.split}>
-        <View style={styles.splitText}>
-          {details.each ? (
-            <Text style={styles.price}>
-              {details.each}
-              {extension && quantity !== 1 ? ` · ${extension}` : ''}
-            </Text>
-          ) : quote.pending ? null : (
-            <Text style={styles.muted}>{quote.message ?? 'No price'}</Text>
-          )}
-          {details.deal ? <Text style={styles.deal}>{details.deal}</Text> : null}
-          {details.savings ? <Text style={styles.savings}>{details.savings}</Text> : null}
-          {details.regular ? <Text style={styles.was}>{details.regular}</Text> : null}
-        </View>
         {readOnly ? (
-          <Text style={styles.muted}>
+          <Text style={styles.qtyReadout}>
             {line.quantityText}
             {line.unit ? ` ${line.unit}` : ''}
           </Text>
         ) : (
-          <View style={styles.stepper}>
-            <Pressable
-              accessibilityLabel={`Decrease quantity for ${line.name}`}
-              accessibilityRole="button"
-              onPress={() => {
-                const current = parseCartQuantity(line.quantityText) ?? 1;
-                const next = quantityToInput(stepQuantity(current, -1));
-                onQuantity(line.key, next);
-                onQuantityCommit?.(line.key, next);
-              }}
-              style={styles.step}
-            >
-              <Icon color={colors.onSurface} name="remove" size={18} />
-            </Pressable>
-            <TextInput
-              accessibilityLabel={`Quantity for ${line.name}`}
-              keyboardType="decimal-pad"
-              onBlur={() => onQuantityCommit?.(line.key, line.quantityText)}
-              onChangeText={(value) => onQuantity(line.key, value)}
-              style={styles.qtyInput}
-              value={line.quantityText}
-            />
-            <Pressable
-              accessibilityLabel={`Increase quantity for ${line.name}`}
-              accessibilityRole="button"
-              onPress={() => {
-                const current = parseCartQuantity(line.quantityText) ?? 1;
-                const next = quantityToInput(stepQuantity(current, 1));
-                onQuantity(line.key, next);
-                onQuantityCommit?.(line.key, next);
-              }}
-              style={[styles.step, styles.stepPlus]}
-            >
-              <Icon color={colors.onPrimary} name="add" size={18} />
-            </Pressable>
-          </View>
+          <IconButton accessibilityLabel={`Remove ${line.name}`} name="delete" onPress={() => onRemove(line.key)} tone="danger" />
         )}
       </View>
+      {quote.pending ? <ActivityIndicator color={colors.primary} style={styles.inlineLoader} /> : null}
+      {details.each ? (
+        <Text style={styles.price}>
+          {details.each}
+          {extension && quantity !== 1 ? ` · ${extension}` : ''}
+        </Text>
+      ) : quote.pending ? null : (
+        <Text style={styles.muted}>{quote.message ?? 'No price'}</Text>
+      )}
+      {details.deal ? <Text style={styles.deal}>{details.deal}</Text> : null}
+      {details.savings ? <Text style={styles.savings}>{details.savings}</Text> : null}
+      {details.regular ? <Text style={styles.was}>{details.regular}</Text> : null}
+      {readOnly ? null : (
+        <View style={[stepperUi.stepper, styles.lineStepper]}>
+          <Pressable
+            accessibilityLabel={`Decrease quantity for ${line.name}`}
+            accessibilityRole="button"
+            onPress={() => {
+              const current = parseCartQuantity(line.quantityText) ?? 1;
+              const next = quantityToInput(stepQuantity(current, -1));
+              onQuantity(line.key, next);
+              onQuantityCommit?.(line.key, next);
+            }}
+            style={stepperUi.step}
+          >
+            <Icon color={colors.primary} name="remove" size={20} />
+          </Pressable>
+          <TextInput
+            accessibilityLabel={`Quantity for ${line.name}`}
+            keyboardType="decimal-pad"
+            onBlur={() => onQuantityCommit?.(line.key, line.quantityText)}
+            onChangeText={(value) => onQuantity(line.key, value)}
+            style={styles.qtyInput}
+            value={line.quantityText}
+          />
+          <Pressable
+            accessibilityLabel={`Increase quantity for ${line.name}`}
+            accessibilityRole="button"
+            onPress={() => {
+              const current = parseCartQuantity(line.quantityText) ?? 1;
+              const next = quantityToInput(stepQuantity(current, 1));
+              onQuantity(line.key, next);
+              onQuantityCommit?.(line.key, next);
+            }}
+            style={[stepperUi.step, stepperUi.stepPlus]}
+          >
+            <Icon color={colors.onPrimary} name="add" size={20} />
+          </Pressable>
+        </View>
+      )}
       {quantity == null ? <Text style={styles.error}>Enter a quantity greater than zero.</Text> : null}
-      <Pressable accessibilityRole="link" onPress={() => openExternal(link.href)}>
-        <Text style={styles.link}>{link.label}</Text>
-      </Pressable>
+      <LinkButton
+        icon={link.kind === 'product' ? 'open_in_new' : 'search'}
+        label={link.label}
+        onPress={() => openExternal(link.href)}
+      />
     </View>
   );
 }
@@ -1197,19 +1258,6 @@ function useQuotes(quoteKey: string, zip: string, attempt = 0, refreshKey = 0) {
   }, [quoteKey, requestKey, zip]);
   const ready = quoteKey === '' || quotes.key === requestKey;
   return { values: ready ? quotes.values : {}, ready };
-}
-
-function PrimaryButton({ disabled, label, onPress }: { disabled: boolean; label: string; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed, disabled && styles.disabled]}
-    >
-      <Text style={styles.primaryButtonLabel}>{label}</Text>
-    </Pressable>
-  );
 }
 
 async function copyText(value: string): Promise<boolean> {
@@ -1832,7 +1880,7 @@ const styles = StyleSheet.create({
   },
   zipLabel: { ...textType.labelMd, color: colors.onSurface, marginBottom: 6 },
   list: { flex: 1, overflow: 'hidden' },
-  listContent: { paddingBottom: space.section, paddingHorizontal: space.page },
+  listContent: { paddingBottom: 48, paddingHorizontal: space.page },
   loader: { marginTop: space.xl },
   card: {
     backgroundColor: colors.surfaceContainerLowest,
@@ -1843,17 +1891,16 @@ const styles = StyleSheet.create({
     padding: space.lg,
   },
   stapleCard: {
-    alignItems: 'center',
     backgroundColor: colors.surfaceContainerLow,
     borderColor: colors.outlineVariant,
     borderRadius: radius.card,
     borderWidth: 1,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: space.sm,
+    gap: space.md,
     marginBottom: space.lg,
-    padding: space.md,
+    padding: space.lg,
   },
+  stapleActions: { flexDirection: 'row', gap: space.sm },
+  stapleAction: { flex: 1 },
   autoFill: {
     alignItems: 'center',
     backgroundColor: colors.surfaceContainerLowest,
@@ -1884,6 +1931,67 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     width: '100%',
   },
+  budgetCard: { gap: space.sm },
+  budgetCardOver: { backgroundColor: colors.errorContainer, borderColor: colors.error },
+  budgetTitle: { ...textType.titleLg, color: colors.onSurface },
+  budgetEdit: { alignSelf: 'center', paddingHorizontal: 16 },
+  budgetEmpty: { ...textType.bodyMd, color: colors.onSurfaceVariant },
+  budgetFigures: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between' },
+  budgetSpent: { ...textType.monoMd, color: colors.onSurface, fontSize: 18, lineHeight: 24 },
+  budgetCap: { ...textType.bodyMd, color: colors.onSurfaceVariant },
+  budgetLeft: { ...textType.labelLg, color: colors.primary },
+  budgetOverText: { color: colors.error },
+  budgetCaption: { ...textType.bodySm, color: colors.onSurfaceVariant },
+  budgetEditor: { marginTop: space.sm },
+  budgetActions: { flexDirection: 'row', gap: space.sm },
+  budgetAction: { flex: 1 },
+  statusTrack: {
+    backgroundColor: colors.surfaceContainerHighest,
+    borderRadius: radius.full,
+    flexDirection: 'row',
+    height: 18,
+    overflow: 'hidden',
+  },
+  statusTrackEmpty: {
+    backgroundColor: colors.surfaceContainer,
+    borderColor: colors.outline,
+    borderRadius: radius.full,
+    borderStyle: 'dashed',
+    borderWidth: 1.5,
+    overflow: 'visible',
+  },
+  statusTrackOver: { backgroundColor: colors.surfaceContainerLowest },
+  statusFill: { backgroundColor: colors.primary, height: '100%' },
+  statusFillOver: { backgroundColor: colors.error, height: '100%' },
+  emptyCart: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outlineVariant,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    gap: space.xs,
+    marginBottom: space.md,
+    padding: space.lg,
+  },
+  emptyTitle: { ...textType.titleMd, color: colors.onSurface, textAlign: 'center' },
+  emptyBody: { ...textType.bodySm, color: colors.onSurfaceVariant, textAlign: 'center' },
+  actionGap: { marginTop: space.md },
+  addChoice: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.outline,
+    borderRadius: radius.control,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    gap: space.sm,
+    marginTop: space.sm,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  lineHead: { alignItems: 'flex-start', flexDirection: 'row', gap: space.sm, justifyContent: 'space-between' },
+  lineStepper: { alignSelf: 'stretch', justifyContent: 'space-between', marginTop: space.md },
+  qtyReadout: { ...textType.monoMd, color: colors.onSurface },
   statusPill: {
     ...textType.labelSm,
     backgroundColor: colors.surfaceContainer,
@@ -1916,9 +2024,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     color: colors.onSurface,
     fontFamily: textType.bodyMd.fontFamily,
-    fontSize: 14,
+    fontSize: 16,
     marginBottom: space.md,
-    minHeight: 44,
+    minHeight: 48,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
@@ -1945,15 +2053,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     flexDirection: 'row',
     gap: space.sm,
-    marginBottom: space.sm,
-    padding: space.md,
+    marginBottom: space.md,
+    minHeight: 64,
+    padding: space.lg,
   },
   itemCard: {
     backgroundColor: colors.surfaceContainerLowest,
     borderColor: colors.outlineVariant,
     borderRadius: radius.card,
     borderWidth: 1,
-    marginBottom: space.sm,
+    gap: space.xs,
+    marginBottom: space.md,
     padding: space.lg,
   },
   itemName: { ...textType.titleMd, color: colors.onSurface },
@@ -1999,10 +2109,10 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     borderWidth: 0,
     color: colors.onSurface,
-    minHeight: 32,
+    flex: 1,
+    minHeight: 44,
     paddingVertical: 0,
     textAlign: 'center',
-    width: 56,
   },
   removeLabel: { ...textType.labelMd, color: colors.error },
   link: { ...textType.labelMd, color: colors.primary, marginTop: space.sm },
