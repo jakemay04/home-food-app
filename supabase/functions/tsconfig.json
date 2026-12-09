@@ -10,5 +10,5 @@
     "allowImportingTsExtensions": true,
     "types": []
   },
-  "files": ["../../shared/prices/handler.ts"]
+  "files": ["../../shared/prices/handler.ts", "../../shared/prices/krogerConnect.ts"]
 }

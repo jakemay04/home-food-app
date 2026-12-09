@@ -25,6 +25,7 @@ import { PantryItemFields } from './src/components/PantryItemFields';
 import { ItemPrices, PriceCompare, ProductMatch } from './src/components/PriceCompare';
 import { RestockCarts, RestockPreview } from './src/components/RestockCarts';
 import { SharedRestockList } from './src/components/SharedRestockList';
+import { useKrogerReturn, type KrogerNotice } from './src/krogerClient';
 import { supabase } from './src/lib/supabase';
 import { parsePantryItemInput, quantityToInput, storageLocationLabel, suggestPantryFields } from './src/pantryItem';
 import { lowStockThreshold, shareTokenFromHash, stockLevel } from './src/restock';
@@ -40,6 +41,8 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const hash = useLocationHash();
   const shareToken = shareTokenFromHash(hash);
+  const kroger = useKrogerReturn();
+  const krogerNotice: KrogerNotice = kroger.message ? { text: kroger.message, ok: kroger.ok } : null;
 
   useEffect(() => {
     // Restore the saved session when the app opens and watch for sign-in changes.
@@ -55,6 +58,10 @@ export default function App() {
     return () => data.subscription.unsubscribe();
   }, []);
 
+  if (kroger.pending) {
+    return <ActivityIndicator style={styles.centered} color="#2f6b4f" />;
+  }
+
   if (shareToken) {
     return (
       <SafeAreaView style={styles.safeArea}>
@@ -69,11 +76,11 @@ export default function App() {
     );
   }
 
-  if (previewEnabled && hash === '#preview-restock') {
+  if (previewEnabled && (hash === '#preview-restock' || kroger.preview)) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <StatusBar style="dark" />
-        <RestockPreview />
+        <RestockPreview krogerNotice={krogerNotice} krogerRefresh={kroger.refresh} />
       </SafeAreaView>
     );
   }
@@ -85,7 +92,16 @@ export default function App() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      {session ? <PantryScreen email={session.user.email ?? ''} /> : <AuthScreen />}
+      {session ? (
+        <PantryScreen
+          email={session.user.email ?? ''}
+          krogerNotice={krogerNotice}
+          krogerRefresh={kroger.refresh}
+          startOnCarts={kroger.ok}
+        />
+      ) : (
+        <AuthScreen />
+      )}
     </SafeAreaView>
   );
 }
@@ -282,7 +298,17 @@ function EditItemModal({
   );
 }
 
-function PantryScreen({ email }: { email: string }) {
+function PantryScreen({
+  email,
+  startOnCarts,
+  krogerNotice,
+  krogerRefresh,
+}: {
+  email: string;
+  startOnCarts: boolean;
+  krogerNotice: KrogerNotice;
+  krogerRefresh: number;
+}) {
   const [items, setItems] = useState<PantryItem[]>([]);
   const [editingItem, setEditingItem] = useState<PantryItem | null>(null);
   const [name, setName] = useState('');
@@ -292,7 +318,7 @@ function PantryScreen({ email }: { email: string }) {
   const [expiresOn, setExpiresOn] = useState('');
   const [barcode, setBarcode] = useState('');
   const [lowStockAt, setLowStockAt] = useState('1');
-  const [tab, setTab] = useState<'pantry' | 'carts'>('pantry');
+  const [tab, setTab] = useState<'pantry' | 'carts'>(startOnCarts ? 'carts' : 'pantry');
   const [zip, setZip] = useState('');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
@@ -447,7 +473,19 @@ function PantryScreen({ email }: { email: string }) {
         restockCount={items.filter((item) => stockLevel(item.quantity, item.low_stock_at) !== 'ok').length}
         tab={tab}
       />
-      {tab === 'carts' ? <RestockCarts pantryItems={items} zip={zip} /> : null}
+      {krogerNotice ? (
+        <Text accessibilityRole="alert" style={krogerNotice.ok ? styles.zipHint : styles.formError}>
+          {krogerNotice.text}
+        </Text>
+      ) : null}
+      {tab === 'carts' ? (
+        <RestockCarts
+          krogerNotice={krogerNotice}
+          krogerRefresh={krogerRefresh}
+          pantryItems={items}
+          zip={zip}
+        />
+      ) : null}
       {tab === 'pantry' ? (
       <>
       <FlatList

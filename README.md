@@ -8,7 +8,9 @@ From **Add an item**, scan a food barcode or type the digits. The app looks the 
 
 **Carts** is the tab next to the pantry. An item is out at quantity 0 and low when the quantity is at or below its low-stock number. A blank low-stock number means 1. The suggested cart starts with those items, and the amount to buy puts the item one above the low-stock line. Save that suggestion, or start another named cart, then add or remove pantry items and change quantities. Kroger prices and deals use the same barcode lookup. Items with no barcode or no Kroger price stay on the cart and are counted as having no price. The cart total skips those items.
 
-The list link is a shareable copy of the cart. It does not add items to a Kroger cart. A prefilled Kroger cart needs the shopper to sign in to Kroger and approve `cart.basic:write`. Each item links to its Kroger product when a live lookup has one, or to a Kroger search.
+From a cart, **Sign in to Kroger** sends the shopper to Kroger. After they approve cart access, **Send to my Kroger cart** adds each barcode to that shopper's cart on kroger.com for pickup, then offers **Open Kroger cart**. Kroger's public Cart API only adds UPCs. It does not return a new cart id, and the price key cannot do this. Items without a barcode, and barcodes Kroger rejects, stay listed under **Not added**. Whole packages are sent: 1.5 becomes 2, and any positive amount under 1 becomes 1. Sending the list again adds those items again.
+
+The list link is a shareable copy of the cart and stays available when Kroger sign-in is not set up. It does not add items to a Kroger cart. Each item links to its Kroger product when a live lookup has one, or to a Kroger search.
 
 The monthly budget counts carts marked as bought during the calendar month on this phone, using live Kroger prices only. Sample prices and items with no price are not spending. Marking a cart bought does not change pantry quantities.
 
@@ -24,8 +26,9 @@ Apply these in order in the Supabase SQL editor, or with `supabase db push`, if 
 2. `supabase/migrations/20261208000000_add_location_to_pantry_items.sql`
 3. `supabase/migrations/20261208120000_add_barcode_and_price_cache.sql`
 4. `supabase/migrations/20261209000000_restock_carts_and_low_stock.sql`
+5. `supabase/migrations/20261209160000_kroger_customer_tokens.sql`
 
-The barcode column and the server price cache are in the third file. `price_cache` has row level security and no client policies. The function writes it with the service role. The fourth file allows a quantity of 0, adds `low_stock_at`, and creates restock carts, the monthly budget, and shareable list links.
+The barcode column and the server price cache are in the third file. `price_cache` has row level security and no client policies. The function writes it with the service role. The fourth file allows a quantity of 0, adds `low_stock_at`, and creates restock carts, the monthly budget, and shareable list links. The fifth file stores each shopper's Kroger tokens and the one-time OAuth state. Row level security is on, and `anon` and `authenticated` have no privileges on those tables. `kroger-connect` reads them with the service role.
 
 To seed the demo pantry for `pmjdmay@gmail.com`, open `supabase/seed_demo_pantry.sql` in the SQL editor and run it after those migrations. If that auth user does not exist, the script does nothing. Running it again does not duplicate the seeded item names, the $250 budget, or the Weeknight restock cart.
 
@@ -40,13 +43,44 @@ supabase functions deploy lookup-barcode
 
 | Variable | Required for live prices | Where it comes from |
 | --- | --- | --- |
-| `KROGER_CLIENT_ID` | Yes | [Kroger developer portal](https://developer.kroger.com/). Public API, client-credentials scope `product.compact`. |
-| `KROGER_CLIENT_SECRET` | Yes | Same app registration. |
-| `KROGER_API_BASE` | No | Defaults to `https://api.kroger.com/v1`. Certification is `https://api-ce.kroger.com/v1`. |
+| `KROGER_CLIENT_ID` | Yes | [Kroger developer portal](https://developer.kroger.com/). Same app for prices and carts. |
+| `KROGER_CLIENT_SECRET` | Yes | Same app registration. Never put this in `mobile/.env`. |
+| `KROGER_API_BASE` | No | Defaults to `https://api.kroger.com/v1`. Leave this unset for cart sign-in. Certification (`https://api-ce.kroger.com/v1`) has no shopper accounts, so cart sign-in cannot use it. |
 
-Hosted functions already receive `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. The function checks the caller's Supabase JWT, then calls Kroger. Prices need the ZIP code at the top of the pantry screen so a nearby store can be chosen. A promo price of zero is not shown as a sale. Results from a successful live lookup are cached for six hours. Redeploy `lookup-barcode` after changing this function.
+Hosted functions already receive `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Do not copy those into the app. `lookup-barcode` checks the caller's Supabase JWT, then calls Kroger with the client-credentials grant and `product.compact`. Prices need the ZIP code at the top of the pantry screen so a nearby store can be chosen. A promo price of zero is not shown as a sale. Results from a successful live lookup are cached for six hours. Redeploy `lookup-barcode` after changing that function.
 
-For a local function without deploying:
+### Kroger sign-in and cart
+
+Customer carts use the [public Cart API](https://developer.kroger.com/api-products/api/cart-api-public): `PUT /v1/cart/add` with UPCs, after the shopper completes the authorization-code grant. The scope is `cart.basic:write`. Kroger rejects that scope on `client_credentials`, which is why the price key cannot create a cart. The public API adds items to the shopper's existing Kroger cart and returns no cart id. The app then links to `https://www.kroger.com/cart` so they can review and check out. The partner Cart API, which creates a cart by id, is a different product and is not used here.
+
+On the Kroger app registration:
+
+1. Keep `product.compact` for prices.
+2. Add the `cart.basic:write` scope. Kroger may have to approve cart access before sign-in works. Until then, the cart screen shows Kroger's refusal.
+3. Register these Web Redirect URLs exactly, including the trailing slash. Kroger compares the whole address.
+   - `https://home-food-app.pmjdmay.workers.dev/`
+   - `http://localhost:8081/` while `npx expo start --web` uses that port. If Expo prints a different port, register that origin with a trailing slash instead.
+   - Each Cloudflare preview origin you need, for example `https://<preview>-home-food-app.pmjdmay.workers.dev/`.
+
+The redirect lands on the app. The app sends the code to the `kroger-connect` Edge Function with the signed-in shopper's Supabase token. The function checks a one-time `state` value, exchanges the code with the client secret, and stores the refresh token for that user only. The browser bundle never receives the client secret or the refresh token.
+
+There are no new secret names. Cart sign-in uses `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET`. Apply the fifth migration, then deploy:
+
+```bash
+supabase functions deploy kroger-connect
+```
+
+The function expects the gateway JWT check to stay on. `supabase-js` sends the shopper's access token.
+
+For a local stand-in that does not call Kroger and does not check Smart Pantry sign-in:
+
+```bash
+node --experimental-strip-types shared/prices/kroger-dev-server.ts
+```
+
+Point only a local app at `http://127.0.0.1:8791/functions/v1/kroger-connect` with `EXPO_PUBLIC_KROGER_CONNECT_URL`. Leave that unset in any deployed build.
+
+For a local price function without deploying:
 
 ```bash
 node --experimental-strip-types shared/prices/dev-server.ts
@@ -67,5 +101,5 @@ From the repo root, using that TypeScript install:
 
 ```bash
 mobile/node_modules/.bin/tsc -p supabase/functions/tsconfig.json
-node --experimental-strip-types --test shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts shared/prices/restock.test.ts
+node --experimental-strip-types --test shared/prices/lookup.test.ts shared/prices/pantryItem.test.ts shared/prices/restock.test.ts shared/prices/krogerCart.test.ts
 ```
