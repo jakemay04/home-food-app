@@ -122,6 +122,6 @@ I used a mix of Grokbot and Codex for development. Grokbot helped orchestrate di
 I first became interested in using my phone as a barcode scanner in CS 111. Then my wife complained about constantly checking the cabinet to see what groceries we already had. I wanted to help her and was also interested in automating purchases through the Walmart and Kroger APIs, since their app designs are frankly terrible.
 
 ## Post in Channel Link
-
+[Jake May's Teams post](https://teams.cloud.microsoft/l/message/19:b7a9fa30a7b445a086318d36000bc4af@thread.tacv2/1796951990573?tenantId=c6fc6e9b-51fb-48a8-b779-9ee564b40413&groupId=a934451f-d246-405c-b387-774fdd5b47c2&parentMessageId=1796951990573&teamName=CS%20452%20(Fall%202026)%20001&channelName=Report%20-%20Final%20Project&createdTime=1796951990573)
 
 **Yes, this project can be shared.**
